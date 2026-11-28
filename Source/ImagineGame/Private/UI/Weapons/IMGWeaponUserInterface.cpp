@@ -20,6 +20,9 @@ void UIMGWeaponUserInterface::NativeConstruct()
 
 void UIMGWeaponUserInterface::NativeDestruct()
 {
+	CurrentInstance = nullptr;
+	CachedPawn.Reset();
+	CachedEquipmentManager.Reset();
 	Super::NativeDestruct();
 }
 
@@ -27,21 +30,28 @@ void UIMGWeaponUserInterface::NativeTick(const FGeometry& MyGeometry, float InDe
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
-	if (APawn* Pawn = GetOwningPlayerPawn())
+	APawn* Pawn = GetOwningPlayerPawn();
+	if (CachedPawn.Get() != Pawn)
 	{
-		if (UIMGEquipmentManagerComponent* EquipmentManager = Pawn->FindComponentByClass<UIMGEquipmentManagerComponent>())
-		{
-			if (UIMGWeaponInstance* NewInstance = EquipmentManager->GetFirstInstanceOfType<UIMGWeaponInstance>())
-			{
-				if (NewInstance != CurrentInstance && NewInstance->GetInstigator() != nullptr)
-				{
-					UIMGWeaponInstance* OldWeapon = CurrentInstance;
-					CurrentInstance = NewInstance;
-					RebuildWidgetFromWeapon();
-					OnWeaponChanged(OldWeapon, CurrentInstance);
-				}
-			}
-		}
+		CachedPawn = Pawn;
+		CachedEquipmentManager.Reset();
+	}
+	if (Pawn && !CachedEquipmentManager.IsValid())
+	{
+		CachedEquipmentManager = Pawn->FindComponentByClass<UIMGEquipmentManagerComponent>();
+	}
+	UIMGWeaponInstance* NewInstance = CachedEquipmentManager.IsValid()
+		? CachedEquipmentManager->GetFirstInstanceOfType<UIMGWeaponInstance>() : nullptr;
+	if (NewInstance && !NewInstance->GetInstigator())
+	{
+		NewInstance = nullptr;
+	}
+	if (CurrentInstance != NewInstance)
+	{
+		UIMGWeaponInstance* Previous = CurrentInstance;
+		CurrentInstance = NewInstance;
+		RebuildWidgetFromWeapon();
+		OnWeaponChanged(Previous, CurrentInstance);
 	}
 }
 

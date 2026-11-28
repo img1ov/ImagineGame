@@ -31,17 +31,27 @@ UAsyncAction_ObserveTeamColors* UAsyncAction_ObserveTeamColors::ObserveTeamColor
 
 void UAsyncAction_ObserveTeamColors::SetReadyToDestroy()
 {
-	Super::SetReadyToDestroy();
+	bEnded = true;
+	if (UIMGTeamSubsystem* Teams = ObservedSubsystem.Get(); Teams && LastBroadcastTeamId != INDEX_NONE)
+	{
+		Teams->GetTeamDisplayAssetChangedDelegate(LastBroadcastTeamId).RemoveAll(this);
+	}
+	ObservedSubsystem.Reset();
 
 	// If we're being canceled we need to unhook everything we might have tried listening to.
 	if (IIMGTeamAgentInterface* TeamInterface = TeamInterfacePtr.Get())
 	{
 		TeamInterface->GetTeamChangedDelegateChecked().RemoveAll(this);
 	}
+	Super::SetReadyToDestroy();
 }
 
 void UAsyncAction_ObserveTeamColors::Activate()
 {
+	if (bEnded)
+	{
+		return;
+	}
 	bool bCouldSucceed = false;
 	int32 CurrentTeamIndex = INDEX_NONE;
 	UIMGTeamDisplayAsset* CurrentDisplayAsset = nullptr;
@@ -73,26 +83,31 @@ void UAsyncAction_ObserveTeamColors::Activate()
 
 void UAsyncAction_ObserveTeamColors::BroadcastChange(int32 NewTeam, const UIMGTeamDisplayAsset* DisplayAsset)
 {
+	if (bEnded || !GEngine)
+	{
+		return;
+	}
 	UWorld* World = GEngine->GetWorldFromContextObject(TeamInterfaceObj.Get(), EGetWorldErrorMode::LogAndReturnNull);
 	UIMGTeamSubsystem* TeamSubsystem = UWorld::GetSubsystem<UIMGTeamSubsystem>(World);
-
-	const bool bTeamChanged = (LastBroadcastTeamId != NewTeam);
+	UIMGTeamSubsystem* PreviousSubsystem = ObservedSubsystem.Get();
+	const bool bTeamChanged = LastBroadcastTeamId != NewTeam || PreviousSubsystem != TeamSubsystem;
+	ObservedSubsystem = TeamSubsystem;
 
 	// Stop listening on the old team
-	if ((TeamSubsystem != nullptr) && bTeamChanged && (LastBroadcastTeamId != INDEX_NONE))
+	if (PreviousSubsystem && bTeamChanged && LastBroadcastTeamId != INDEX_NONE)
 	{
-		TeamSubsystem->GetTeamDisplayAssetChangedDelegate(LastBroadcastTeamId).RemoveAll(this);
+		PreviousSubsystem->GetTeamDisplayAssetChangedDelegate(LastBroadcastTeamId).RemoveAll(this);
 	}
 
 	// Broadcast
 	LastBroadcastTeamId = NewTeam;
-	OnTeamChanged.Broadcast(NewTeam != INDEX_NONE, NewTeam, DisplayAsset);
 
 	// Start listening on the new team
 	if ((TeamSubsystem != nullptr) && bTeamChanged && (NewTeam != INDEX_NONE))
 	{
 		TeamSubsystem->GetTeamDisplayAssetChangedDelegate(NewTeam).AddDynamic(this, &ThisClass::OnDisplayAssetChanged);
 	}
+	OnTeamChanged.Broadcast(NewTeam != INDEX_NONE, NewTeam, DisplayAsset);
 }
 
 void UAsyncAction_ObserveTeamColors::OnWatchedAgentChangedTeam(UObject* TeamAgent, int32 OldTeam, int32 NewTeam)

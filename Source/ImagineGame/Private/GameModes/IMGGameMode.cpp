@@ -56,7 +56,8 @@ const UIMGPawnData* AIMGGameMode::GetPawnDataForController(const AController* In
 	}
 	// Resolve new data only after the experience is ready; claimed PlayerState data stays authoritative.
 	check(GameState);
-	UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+	const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+	UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 	check(ExperienceComponent);
 
 	if (ExperienceComponent->IsExperienceLoaded())
@@ -305,7 +306,8 @@ void AIMGGameMode::InitGameState()
 	Super::InitGameState();
 
 	// Listen for the experience load to complete
-	UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+	const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+	UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 	check(ExperienceComponent);
 	ExperienceComponent->CallOrRegister_OnExperienceLoaded(FOnIMGExperienceLoaded::FDelegate::CreateUObject(this, &ThisClass::OnExperienceLoaded));
 }
@@ -407,7 +409,8 @@ void AIMGGameMode::OnExperienceLoaded(const UIMGExperienceDefinition* CurrentExp
 bool AIMGGameMode::IsExperienceLoaded() const
 {
 	check(GameState);
-	UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+	const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+	UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 	check(ExperienceComponent);
 
 	return ExperienceComponent->IsExperienceLoaded();
@@ -419,7 +422,9 @@ void AIMGGameMode::OnMatchAssignmentGiven(const FPrimaryAssetId& ExperienceId, c
 	{
 		UE_LOG(LogIMGExperience, Log, TEXT("Identified experience %s (Source: %s)"), *ExperienceId.ToString(), *ExperienceIdSource);
 
-		UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+		const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+
+		UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 		check(ExperienceComponent);
 		ExperienceComponent->SetCurrentExperience(ExperienceId);
 	}

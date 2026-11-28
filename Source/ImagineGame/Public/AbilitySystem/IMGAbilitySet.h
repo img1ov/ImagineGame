@@ -105,7 +105,7 @@ protected:
 	
 	// Pointers to the granted attribute sets
 	UPROPERTY()
-	TArray<TObjectPtr<UAttributeSet>> GrantedAttributeSets;
+	TArray<TWeakObjectPtr<UAttributeSet>> GrantedAttributeSets;
 };
 
 /**

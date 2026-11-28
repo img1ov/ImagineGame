@@ -57,6 +57,7 @@ public:
 
 	UFUNCTION(BlueprintCallable)
 	UE_API void UpdateFiringTime();
+	double GetTimeLastFired() const { return TimeLastFired; }
 
 	// Returns how long it's been since the weapon was interacted with (fired or equipped)
 	UFUNCTION(BlueprintPure)

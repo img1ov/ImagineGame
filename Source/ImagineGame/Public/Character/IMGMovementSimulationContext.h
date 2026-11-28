@@ -4,14 +4,23 @@
 
 class UCharacterMovementComponent;
 
+struct IMAGINEGAME_API FMovementSimulationParameter
+{
+	float Value = 0.f;
+	uint32 Revision = 0;
+
+	FMovementSimulationParameter() = default;
+	FMovementSimulationParameter(float InValue) : Value(InValue) {}
+};
+
 /** Provider-owned nonnegative scalar inputs. CMC stores them without interpreting gameplay rules. */
 struct IMAGINEGAME_API FMovementSimulationContext
 {
 	static constexpr int32 MaxParameters = 16;
 	uint32 Revision = 0;
-	TArray<float, TInlineAllocator<8>> Parameters;
-	/** Local change identities; authority responses recover these from the acknowledged SavedMove. */
-	TArray<uint32, TInlineAllocator<8>> ParameterRevisions;
+	// Revisions stay local and are recovered from the acknowledged SavedMove.
+	TArray<FMovementSimulationParameter, TInlineAllocator<8>> Parameters;
+	bool HasLocalRevisions() const;
 
 	bool IsValid() const;
 	bool HasSameParameters(const FMovementSimulationContext& Other) const;

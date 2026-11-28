@@ -18,9 +18,10 @@ UIMGPlayerInput::UIMGPlayerInput()
 	BindToLatencyMarkerSettingChange();
 }
 
-UIMGPlayerInput::~UIMGPlayerInput()
+void UIMGPlayerInput::BeginDestroy()
 {
 	UnbindLatencyMarkerSettingChangeListener();
+	Super::BeginDestroy();
 }
 
 bool UIMGPlayerInput::InputKey(const FInputKeyEventArgs& Params)
@@ -43,7 +44,7 @@ void UIMGPlayerInput::ProcessInputEventForLatencyMarker(const FInputKeyEventArgs
 	}
 
 	// Flash the latency marker on left mouse down
-	if (Params.Key == EKeys::LeftMouseButton)
+	if (Params.Key == EKeys::LeftMouseButton && Params.Event == IE_Pressed)
 	{
 		TArray<ILatencyMarkerModule*> LatencyMarkerModules = IModularFeatures::Get().GetModularFeatureImplementations<ILatencyMarkerModule>(ILatencyMarkerModule::GetModularFeatureName());
 

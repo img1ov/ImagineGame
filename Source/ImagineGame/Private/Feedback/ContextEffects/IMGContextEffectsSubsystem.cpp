@@ -30,6 +30,10 @@ void UIMGContextEffectsSubsystem::SpawnContextEffects(
 	, float AudioVolume
 	, float AudioPitch)
 {
+	if (!IsValid(SpawningActor) || !GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
 	// First determine if this Actor has a matching Set of Libraries
 	if (TObjectPtr<UIMGContextEffectsSet>* EffectsLibrariesSetPtr = ActiveActorEffectsMap.Find(SpawningActor))
 	{
@@ -108,11 +112,20 @@ void UIMGContextEffectsSubsystem::LoadAndAddContextEffectsLibraries(AActor* Owni
 	TSet<TSoftObjectPtr<UIMGContextEffectsLibrary>> ContextEffectsLibraries)
 {
 	// Early out if Owning Actor is invalid or if the associated Libraries is 0 (or less)
-	if (OwningActor == nullptr || ContextEffectsLibraries.Num() <= 0)
+	if (!IsValid(OwningActor) || !GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer)
 	{
 		return;
 	}
 
+	if (ContextEffectsLibraries.IsEmpty())
+	{
+		ActiveActorEffectsMap.Remove(OwningActor);
+		return;
+	}
+	for (auto It = ActiveActorEffectsMap.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().IsValid()) { It.RemoveCurrent(); }
+	}
 	// Create new Context Effect Set
 	UIMGContextEffectsSet* EffectsLibrariesSet = NewObject<UIMGContextEffectsSet>(this);
 

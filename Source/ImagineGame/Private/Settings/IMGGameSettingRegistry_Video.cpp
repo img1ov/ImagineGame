@@ -142,19 +142,20 @@ UGameSettingCollection* UIMGGameSettingRegistry::InitializeVideoSettings(UIMGLoc
 	Screen->SetDevName(TEXT("VideoCollection"));
 	Screen->SetDisplayName(LOCTEXT("VideoCollection_Name", "Video"));
 	Screen->Initialize(InLocalPlayer);
+	UGameSettingValueDiscreteDynamic_Enum* WindowMode = InitializeVideoDisplaySettings(Screen, InLocalPlayer);
+	InitializeVideoGraphicsSettings(Screen, InLocalPlayer);
+	InitializeVideoQualitySettings(Screen, InLocalPlayer);
+	InitializeVideoAdvancedSettings(Screen, InLocalPlayer, WindowMode);
+	return Screen;
+}
 
+UGameSettingValueDiscreteDynamic_Enum* UIMGGameSettingRegistry::InitializeVideoDisplaySettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer)
+{
 	UGameSettingValueDiscreteDynamic_Enum* WindowModeSetting = nullptr;
 #if SUPPORTS_DISPLAY_SETTING
 	UIMGSettingValueDiscrete_Display* DisplaySetting = nullptr;
 #endif
 	UIMGSettingValueDiscrete_Resolution* ResolutionSetting = nullptr;
-#if PLATFORM_USES_DYNAMIC_HDR_SETTING
-	UGameSettingValueDiscreteDynamic_Bool* AllowHDRSetting = nullptr;
-#endif
-	UGameSetting* MobileFPSType = nullptr;
-
-	// Display
-	////////////////////////////////////////////////////////////////////////////////////
 	{
 		UGameSettingCollection* Display = NewObject<UGameSettingCollection>();
 		Display->SetDevName(TEXT("DisplayCollection"));
@@ -276,9 +277,14 @@ UGameSettingCollection* UIMGGameSettingRegistry::InitializeVideoSettings(UIMGLoc
 		}
 #endif
 	}
+	return WindowModeSetting;
+}
 
-	// Graphics
-	////////////////////////////////////////////////////////////////////////////////////
+void UIMGGameSettingRegistry::InitializeVideoGraphicsSettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer)
+{
+#if PLATFORM_USES_DYNAMIC_HDR_SETTING
+	UGameSettingValueDiscreteDynamic_Bool* AllowHDRSetting = nullptr;
+#endif
 	{
 		UGameSettingCollection* Graphics = NewObject<UGameSettingCollection>();
 		Graphics->SetDevName(TEXT("GraphicsCollection"));
@@ -447,10 +453,11 @@ UGameSettingCollection* UIMGGameSettingRegistry::InitializeVideoSettings(UIMGLoc
 		}
 		//----------------------------------------------------------------------------------
 	}
+}
 
-
-	// Graphics Quality
-	////////////////////////////////////////////////////////////////////////////////////
+void UIMGGameSettingRegistry::InitializeVideoQualitySettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer)
+{
+	UGameSetting* MobileFPSType = nullptr;
 	{
 		UGameSettingCollection* GraphicsQuality = NewObject<UGameSettingCollection>();
 		GraphicsQuality->SetDevName(TEXT("GraphicsQuality"));
@@ -778,9 +785,10 @@ UGameSettingCollection* UIMGGameSettingRegistry::InitializeVideoSettings(UIMGLoc
 		}
 
 	}
+}
 
-	// Advanced Graphics
-	////////////////////////////////////////////////////////////////////////////////////
+void UIMGGameSettingRegistry::InitializeVideoAdvancedSettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer, UGameSettingValueDiscreteDynamic_Enum* WindowModeSetting)
+{
 	{
 		UGameSettingCollection* AdvancedGraphics = NewObject<UGameSettingCollection>();
 		AdvancedGraphics->SetDevName(TEXT("AdvancedGraphics"));
@@ -811,8 +819,6 @@ UGameSettingCollection* UIMGGameSettingRegistry::InitializeVideoSettings(UIMGLoc
 			AdvancedGraphics->AddSetting(Setting);
 		}
 	}
-
-	return Screen;
 }
 
 void AddDynamicResolutionOptions(UGameSettingValueDiscreteDynamic_Number* Setting)

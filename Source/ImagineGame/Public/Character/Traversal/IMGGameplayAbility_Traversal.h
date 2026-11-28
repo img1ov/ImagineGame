@@ -73,7 +73,16 @@ protected:
 	void OnTraversalEnded(bool bCompleted);
 
 private:
-	void LogTraversalEvent(const TCHAR* Event, const FString& Detail, bool bWarning = false) const;
+	bool ShouldLogTraversalEvent(bool bWarning) const;
+	void WriteTraversalEvent(const TCHAR* Event, const FString& Detail, bool bWarning) const;
+	template<typename DetailBuilder>
+	void LogTraversalEvent(const TCHAR* Event, DetailBuilder&& BuildDetail, bool bWarning = false) const
+	{
+		if (ShouldLogTraversalEvent(bWarning))
+		{
+			WriteTraversalEvent(Event, BuildDetail(), bWarning);
+		}
+	}
 	void OnTargetDataReady(const FGameplayAbilityTargetDataHandle& Data, FGameplayTag ApplicationTag);
 	bool ResolveTraversalRequest(const FIMGTraversalTargetData& Request, bool bRemoteRequest,
 	    FIMGTraversalCandidate& OutCandidate, FIMGTraversalAnimationSelection& OutSelection) const;

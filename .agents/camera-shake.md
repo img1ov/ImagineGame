@@ -33,3 +33,8 @@
 - 来源生命周期：停跑、腾空、蹲伏/匍匐、RootMotion或特殊移动Stop(false)，无效期间不Update；释放中保留弱句柄供重进复用。失去本地当前视图、死亡、CMC停用/停Tick、换相机、Locomotion不可用及EndPlay清本来源全部实例并复位。已有组件Tick覆盖移动通知消失时的清理；基类停用/注销/Set移除沿OnLocomotionUnavailable解绑并释放临时配置，随后Ready建立新配置身份；切镜使旧句柄失效后由有效移动通知重建。新修改仍待用户编译/PIE验证；用户已有ImagineGame_2.log确认Ready与AutonomousProxy非法空定义拒绝执行，只证明该现场来源链到达校验，不代表新修改已运行。
 - 已验证动画分支：GTA `animation/EventTags.h`有Foot/Left/Right/Heel及FindEventPhase，HumanLocomotion用左右脚标记相位选择停止动画；`TaskHumanLocomotion::VerifyClip`的标记遍历是校验入口，不是普通TPS相机驱动。`Peds/PedFootstepHelper.cpp`通过骨骼脚位置/速度、地面查询及逐脚重置门槛触发脚步音效/VFX，是独立分支；`FirstPersonShooterCamera.cpp::UpdateFrameShakers`另有头骨姿态驱动，不混称TPS跑动Shake。
 - 已验证本工程表现接点：`AnimNotify_IMGContextEffects`把AnimMotionEffect广播给Actor及所有实现接口的组件，双处转发会重复；`IMGContextEffectsLibrary`当前只加载SoundBase/NiagaraSystem，不会执行CameraShake类。需要脚步冲击时在公共运动事件处由单一消费者调用相机入口，不以声音/VFX加载或生成成功为前提。FootContactCurves默认contact_l/r是独立的0..1落脚状态，不能保证任意时刻恰好一只脚为1；Footstep Modifier另产出的Phase默认在左+1/右-1间线性插值，是往返波形而非单调0..1周期相位。当前Shake运行时只接幅度/频率倍率，Phase仅为起始配置；真正按动画相位锁定需后续通用采样接口，不能仅连接Contact就宣称同步。涉及相机对象的请求在游戏线程提交，不从动画工作线程求值中调用。
+
+## 数值记录与实例身份
+
+- FIMGCameraShakeState 在现有 IMGCameraShake.h 私有区以 OverallEnvelope 和 Oscillators 保存整体/各振荡器包络；不再用六组同索引数组和 Index+1 偏移约定。
+- UObject Shake 实例是来源持有的可操作句柄，结束后不能直接复用给另一请求，否则旧来源的 Stop/Update 会作用于新请求。当前保留实例身份，空列表跳过更新快照；不以对象池改变句柄合同。

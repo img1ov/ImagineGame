@@ -28,6 +28,7 @@ public:
 
 	/** UActorComponent */
 	UE_API virtual void InitializeComponent() override;
+	UE_API virtual void UninitializeComponent() override;
 	UE_API virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	/** ~UActorComponent */
 
@@ -52,6 +53,7 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TWeakObjectPtr<AIMGPlayerStart>> CachedPlayerStarts;
+	FDelegateHandle ActorSpawnedHandle;
 
 private:
 	UE_API void OnLevelAdded(ULevel* InLevel, UWorld* InWorld);

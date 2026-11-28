@@ -34,28 +34,25 @@ void FIMGCameraModeView::Blend(const FIMGCameraModeView& Other, float OtherWeigh
 
 	Location = FMath::Lerp(Location, Other.Location, OtherWeight);
 
-	const FRotator DeltaRotation = (Other.Rotation - Rotation).GetNormalized();
-	Rotation = Rotation + (OtherWeight * DeltaRotation);
+	Rotation = FQuat::Slerp(Rotation.Quaternion(), Other.Rotation.Quaternion(), OtherWeight).Rotator();
 
 	const FRotator DeltaControlRotation = (Other.ControlRotation - ControlRotation).GetNormalized();
 	ControlRotation = ControlRotation + (OtherWeight * DeltaControlRotation);
 
 	FieldOfView = FMath::Lerp(FieldOfView, Other.FieldOfView, OtherWeight);
-	TMap<FGameplayTag, float> BlendedShakeScales;
-	for (const auto& Pair : CameraShakeCategoryScales)
+	for (auto& Pair : CameraShakeCategoryScales)
 	{
 		const float* OtherScale = Other.CameraShakeCategoryScales.Find(Pair.Key);
-		BlendedShakeScales.Add(Pair.Key, FMath::Lerp(Pair.Value, OtherScale ? *OtherScale : Other.CameraShakeScale, OtherWeight));
+		Pair.Value = FMath::Lerp(Pair.Value, OtherScale ? *OtherScale : Other.CameraShakeScale, OtherWeight);
 	}
 	for (const auto& Pair : Other.CameraShakeCategoryScales)
 	{
 		if (!CameraShakeCategoryScales.Contains(Pair.Key))
 		{
-			BlendedShakeScales.Add(Pair.Key, FMath::Lerp(CameraShakeScale, Pair.Value, OtherWeight));
+			CameraShakeCategoryScales.Add(Pair.Key, FMath::Lerp(CameraShakeScale, Pair.Value, OtherWeight));
 		}
 	}
 	CameraShakeScale = FMath::Lerp(CameraShakeScale, Other.CameraShakeScale, OtherWeight);
-	CameraShakeCategoryScales = MoveTemp(BlendedShakeScales);
 	Framing.Blend(Other.Framing, OtherWeight);
 
 	if (Other.Collision.IsSet())

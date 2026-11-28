@@ -50,5 +50,7 @@ private:
 	TWeakInterfacePtr<IIMGTeamAgentInterface> TeamInterfacePtr;
 	TWeakObjectPtr<UObject> TeamInterfaceObj;
 
+	TWeakObjectPtr<class UIMGTeamSubsystem> ObservedSubsystem;
+	bool bEnded = false;
 	int32 LastBroadcastTeamId = INDEX_NONE;
 };

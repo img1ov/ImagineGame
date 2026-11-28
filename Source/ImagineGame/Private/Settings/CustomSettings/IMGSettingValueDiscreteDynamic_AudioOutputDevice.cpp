@@ -7,6 +7,19 @@
 
 #define LOCTEXT_NAMESPACE "IMGSettings"
 
+void UIMGSettingValueDiscreteDynamic_AudioOutputDevice::BeginDestroy()
+{
+	if (UAudioDeviceNotificationSubsystem* Notifications = UAudioDeviceNotificationSubsystem::Get())
+	{
+		Notifications->DeviceAddedNative.RemoveAll(this);
+		Notifications->DeviceRemovedNative.RemoveAll(this);
+		Notifications->DefaultRenderDeviceChangedNative.RemoveAll(this);
+	}
+	DevicesObtainedCallback.Unbind();
+	DevicesSwappedCallback.Unbind();
+	Super::BeginDestroy();
+}
+
 void UIMGSettingValueDiscreteDynamic_AudioOutputDevice::OnInitialized()
 {
 	Super::OnInitialized();

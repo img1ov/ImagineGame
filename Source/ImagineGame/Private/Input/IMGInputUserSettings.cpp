@@ -11,3 +11,8 @@ void UIMGInputUserSettings::ApplySettings()
 	// This is a good place to put a breakpoint in your debugger to see the flow of
 	// how input settings are used :)
 }
+
+const FText& UIMGPlayerMappableKeySettings::GetTooltipText() const
+{
+	return Tooltip;
+}

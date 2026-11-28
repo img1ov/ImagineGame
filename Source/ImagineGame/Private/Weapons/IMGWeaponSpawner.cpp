@@ -1,4 +1,5 @@
 #include "Weapons/IMGWeaponSpawner.h"
+#include "GameFramework/GameStateBase.h"
 
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Components/CapsuleComponent.h"
@@ -22,6 +23,15 @@ class USoundBase;
 struct FHitResult;
 
 // Sets default values
+namespace
+{
+double GetSpawnerServerTime(const UWorld& World)
+{
+	const AGameStateBase* State = World.GetGameState();
+	return State ? State->GetServerWorldTimeSeconds() : World.GetTimeSeconds();
+}
+}
+
 AIMGWeaponSpawner::AIMGWeaponSpawner()
 {
  	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
@@ -48,10 +58,14 @@ AIMGWeaponSpawner::AIMGWeaponSpawner()
 void AIMGWeaponSpawner::BeginPlay()
 {
 	Super::BeginPlay();
+	if (IsNetMode(NM_DedicatedServer))
+	{
+		SetActorTickEnabled(false);
+	}
 
 	if (WeaponDefinition && WeaponDefinition->InventoryItemDefinition)
 	{
-		CoolDownTime = WeaponDefinition->SpawnCoolDownSeconds;	
+		CoolDownTime = FMath::Max(1.f, float(WeaponDefinition->SpawnCoolDownSeconds));
 	}
 	else if (const UWorld* World = GetWorld())
 	{
@@ -80,10 +94,9 @@ void AIMGWeaponSpawner::Tick(float DeltaTime)
 
 	//Update the CoolDownPercentage property to drive respawn time indicators
 	UWorld* World = GetWorld();
-	if (World->GetTimerManager().IsTimerActive(CoolDownTimerHandle))
-	{
-		CoolDownPercentage = 1.0f - World->GetTimerManager().GetTimerRemaining(CoolDownTimerHandle)/CoolDownTime;
-	}
+	if (!World) { return; }
+	CoolDownPercentage = !bIsWeaponAvailable && CoolDownEndServerTime > 0.0 && CoolDownTime > KINDA_SMALL_NUMBER
+		? FMath::Clamp(1.0 - (CoolDownEndServerTime - GetSpawnerServerTime(*World)) / CoolDownTime, 0.0, 1.0) : 0.f;
 
 	WeaponMesh->AddRelativeRotation(FRotator(0.0f, World->GetDeltaSeconds() * WeaponMeshRotationSpeed, 0.0f));
 }
@@ -140,8 +153,14 @@ void AIMGWeaponSpawner::AttemptPickUpWeapon_Implementation(APawn* Pawn)
 
 void AIMGWeaponSpawner::StartCoolDown()
 {
+	if (!HasAuthority())
+	{
+		return;
+	}
 	if (UWorld* World = GetWorld())
 	{
+		CoolDownTime = FMath::IsFinite(CoolDownTime) ? FMath::Max(0.01f, CoolDownTime) : 30.f;
+		CoolDownEndServerTime = GetSpawnerServerTime(*World) + CoolDownTime;
 		World->GetTimerManager().SetTimer(CoolDownTimerHandle, this, &AIMGWeaponSpawner::OnCoolDownTimerComplete, CoolDownTime);
 	}
 }
@@ -158,6 +177,7 @@ void AIMGWeaponSpawner::ResetCoolDown()
 	if (GetLocalRole() == ROLE_Authority)
 	{
 		bIsWeaponAvailable = true;
+		CoolDownEndServerTime = 0.0;
 		PlayRespawnEffects();
 		SetWeaponPickupVisibility(true);
 
@@ -182,7 +202,7 @@ void AIMGWeaponSpawner::SetWeaponPickupVisibility(bool bShouldBeVisible)
 
 void AIMGWeaponSpawner::PlayPickupEffects_Implementation()
 {
-	if (WeaponDefinition != nullptr)
+	if (WeaponDefinition != nullptr && !IsNetMode(NM_DedicatedServer))
 	{
 		USoundBase* PickupSound = WeaponDefinition->PickedUpSound;
 		if (PickupSound != nullptr)
@@ -200,7 +220,7 @@ void AIMGWeaponSpawner::PlayPickupEffects_Implementation()
 
 void AIMGWeaponSpawner::PlayRespawnEffects_Implementation()
 {
-	if (WeaponDefinition != nullptr)
+	if (WeaponDefinition != nullptr && !IsNetMode(NM_DedicatedServer))
 	{
 		USoundBase* RespawnSound = WeaponDefinition->RespawnedSound;
 		if (RespawnSound != nullptr)
@@ -220,13 +240,13 @@ void AIMGWeaponSpawner::OnRep_WeaponAvailability()
 {
 	if (bIsWeaponAvailable)
 	{
+		if (UWorld* World = GetWorld()) { World->GetTimerManager().ClearTimer(CoolDownTimerHandle); }
 		PlayRespawnEffects();
 		SetWeaponPickupVisibility(true);
 	}
 	else
 	{
 		SetWeaponPickupVisibility(false);
-		StartCoolDown();
 		PlayPickupEffects();
 	}	
 }
@@ -236,6 +256,7 @@ void AIMGWeaponSpawner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
 	DOREPLIFETIME(AIMGWeaponSpawner, bIsWeaponAvailable);
+	DOREPLIFETIME(AIMGWeaponSpawner, CoolDownEndServerTime);
 }
 
 int32 AIMGWeaponSpawner::GetDefaultStatFromItemDef(const TSubclassOf<UIMGInventoryItemDefinition> WeaponItemClass, FGameplayTag StatTag)

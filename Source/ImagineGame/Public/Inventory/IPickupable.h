@@ -84,6 +84,6 @@ public:
 	UFUNCTION(BlueprintPure)
 	static TScriptInterface<IPickupable> GetFirstPickupableFromActor(AActor* Actor);
 
-	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, meta = (WorldContext = "Ability"))
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly)
 	static void AddPickupToInventory(UIMGInventoryManagerComponent* InventoryComponent, TScriptInterface<IPickupable> Pickup);
 };

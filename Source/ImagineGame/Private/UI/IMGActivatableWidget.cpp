@@ -2,7 +2,9 @@
 
 #include "UI/IMGActivatableWidget.h"
 
+#if WITH_EDITOR
 #include "Editor/WidgetCompilerLog.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGActivatableWidget)
 

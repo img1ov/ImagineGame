@@ -18,6 +18,19 @@ struct FComponentRequestHandle;
 struct FFrame;
 struct FIMGEquipmentActorToSpawn;
 
+USTRUCT()
+struct FIMGLocalEquipmentActorSlot
+{
+	GENERATED_BODY()
+	UPROPERTY(Transient)
+	FIMGEquipmentActorToSpawn Configuration;
+	UPROPERTY(Transient)
+	TObjectPtr<AActor> Actor = nullptr;
+	TWeakObjectPtr<USceneComponent> TickTarget;
+	bool bHiddenForAttachment = false;
+	bool bWarned = false;
+};
+
 /**
  * UIMGEquipmentInstance
  *
@@ -90,6 +103,9 @@ private:
 	void ClearAttachmentTargetObservers();
 	void DestroyLocalActors();
 	void RefreshLocalActors();
+	bool RefreshLocalActor(int32 Index, const ACharacter* Character, const TArray<AActor*>& PartActors,
+		uint32 Generation, uint32 Revision);
+	FIMGLocalEquipmentActorSlot* FindLocalActorSlot(AActor* Actor);
 	USkeletalMeshComponent* ResolveLocalAttachmentTarget(const FIMGEquipmentPartAttachment& PartAttachment,
 		const ACharacter* Character, const TArray<AActor*>& PartActors, int32& MatchingParts, int32& MeshCount, int32& TaggedMeshCount);
 	bool TryAttachLocalActor(AActor* Actor, TWeakObjectPtr<USkeletalMeshComponent> SelectedTarget,
@@ -117,18 +133,13 @@ private:
 	TArray<TObjectPtr<AActor>> SpawnedActors;
 
 	UPROPERTY(Transient)
-	TArray<FIMGEquipmentActorToSpawn> LocalActorConfigurations;
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<AActor>> LocalSpawnedActors;
+	TArray<FIMGLocalEquipmentActorSlot> LocalActorSlots;
 
 	TSharedPtr<FComponentRequestHandle> AttachmentExtensionHandle;
 	TWeakObjectPtr<UIMGPawnComponent_CharacterParts> AttachmentParts;
 	TWeakObjectPtr<UIMGHealthComponent> AttachmentHealth;
 	TArray<TWeakObjectPtr<AActor>> ObservedAttachmentParts;
 	TArray<TWeakObjectPtr<USkeletalMeshComponent>> ObservedAttachmentMeshes;
-	TMap<TWeakObjectPtr<AActor>, TWeakObjectPtr<USceneComponent>> AttachmentTickTargets;
-	TSet<TWeakObjectPtr<AActor>> ActorsHiddenForAttachment;
-	TSet<int32> WarnedAttachmentEntries;
 	FTimerHandle AttachmentRefreshTimer;
 	uint32 AttachmentGeneration = 0;
 	uint32 AttachmentRevision = 0;

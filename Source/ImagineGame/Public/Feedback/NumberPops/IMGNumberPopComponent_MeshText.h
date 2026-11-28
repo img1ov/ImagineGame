@@ -57,6 +57,21 @@ struct FTempNumberPopInfo
 
 
 
+USTRUCT(BlueprintType)
+struct FIMGNumberPopMaterialBindings
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditDefaultsOnly, Category=NumberPop)
+	FName Position;
+
+	UPROPERTY(EditDefaultsOnly, Category=NumberPop)
+	FName ScaleRotationAngle;
+
+	UPROPERTY(EditDefaultsOnly, Category=NumberPop)
+	FName Duration;
+};
+
 UCLASS(Blueprintable)
 class IMAGINEGAME_API UIMGNumberPopComponent_MeshText : public UIMGNumberPopComponent
 {
@@ -123,13 +138,7 @@ protected:
 	FName MoveToCameraParameterName;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Number Pop|Material Bindings")
-	TArray<FName> PositionParameterNames;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Number Pop|Material Bindings")
-	TArray<FName> ScaleRotationAngleParameterNames;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Number Pop|Material Bindings")
-	TArray<FName> DurationParameterNames;
+	TArray<FIMGNumberPopMaterialBindings> DigitMaterialBindings;
 
 	UPROPERTY(Transient)
 	TMap<TObjectPtr<UStaticMesh>, FPooledNumberPopComponentList> PooledComponentMap;

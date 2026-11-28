@@ -41,11 +41,12 @@ public:
 private:
 	struct FPerContextData
 	{
+		bool bDeactivating = false;
 		TArray<TSharedPtr<FComponentRequestHandle>> ExtensionRequestHandles;
 		TMap<TWeakObjectPtr<APawn>, TWeakObjectPtr<UIMGHeroComponent>> PawnsAddedTo;
 	};
 
-	TMap<FGameFeatureStateChangeContext, FPerContextData> ContextData;
+	TMap<FGameFeatureStateChangeContext, TSharedPtr<FPerContextData>> ContextData;
 
 	//~ Begin UGameFeatureAction_WorldActionBase interface
 	virtual void AddToWorld(const FWorldContext& WorldContext, const FGameFeatureStateChangeContext& ChangeContext) override;

@@ -27,9 +27,13 @@ UIMGNumberPopComponent_MeshText::UIMGNumberPopComponent_MeshText(const FObjectIn
 	AnimationLifespanParameterName = FName(TEXT("Animation Lifespan"));
 	IsCriticalHitParameterName = FName(TEXT("isCriticalHit?"));
 	MoveToCameraParameterName = FName(TEXT("MoveToCamera"));
-	PositionParameterNames = { TEXT("0a"), TEXT("1a"), TEXT("2a"), TEXT("3a"), TEXT("4a"),  TEXT("5a"),  TEXT("6a"),  TEXT("7a"),  TEXT("8a") };
-	ScaleRotationAngleParameterNames = { TEXT("0b"), TEXT("1b"), TEXT("2b"), TEXT("3b"), TEXT("4b"),  TEXT("5b"),  TEXT("6b"),  TEXT("7b"),  TEXT("8b") };
-	DurationParameterNames = { TEXT("0c"), TEXT("1c"), TEXT("2c"), TEXT("3c"), TEXT("4c"),  TEXT("5c"),  TEXT("6c"),  TEXT("7c"),  TEXT("8c") };
+	for (int32 Index = 0; Index < 9; ++Index)
+	{
+		FIMGNumberPopMaterialBindings& Bindings = DigitMaterialBindings.AddDefaulted_GetRef();
+		Bindings.Position = FName(*FString::Printf(TEXT("%da"), Index));
+		Bindings.ScaleRotationAngle = FName(*FString::Printf(TEXT("%db"), Index));
+		Bindings.Duration = FName(*FString::Printf(TEXT("%dc"), Index));
+	}
 
 	SpacingPercentageForOnes = 0.8f;
 
@@ -46,7 +50,7 @@ UIMGNumberPopComponent_MeshText::UIMGNumberPopComponent_MeshText(const FObjectIn
 void UIMGNumberPopComponent_MeshText::AddNumberPop(const FIMGNumberPopRequest& NewRequest)
 {
 	UWorld* LocalWorld = GetWorld();
-	if (!LocalWorld || !FMath::IsFinite(ComponentLifespan) || ComponentLifespan <= 0.f)
+	if (!LocalWorld || LocalWorld->GetNetMode() == NM_DedicatedServer || !FMath::IsFinite(ComponentLifespan) || ComponentLifespan <= 0.f)
 	{
 		return;
 	}
@@ -299,7 +303,7 @@ void UIMGNumberPopComponent_MeshText::SetMaterialParameters(const FIMGNumberPopR
 
 			// IF the damage number has more digits than we support
 			// THEN force the damage number to the highest number we can support
-			const int32 MaxSupportedDigits = FMath::Min(FMath::Min(PositionParameterNames.Num(), ScaleRotationAngleParameterNames.Num()), DurationParameterNames.Num());
+			const int32 MaxSupportedDigits = DigitMaterialBindings.Num();
 			if (MaxSupportedDigits == 0)
 			{
 				return;
@@ -336,7 +340,7 @@ void UIMGNumberPopComponent_MeshText::SetMaterialParameters(const FIMGNumberPopR
 				FLinearColor RGBAPositionParameter(CameraSpaceDirection);
 				RGBAPositionParameter.A = OffsetAccumulatedValue;
 
-				const FName PositionParameterName = PositionParameterNames[NumberIndex];
+				const FName PositionParameterName = DigitMaterialBindings[NumberIndex].Position;
 				MeshMID->SetVectorParameterValue(PositionParameterName, RGBAPositionParameter);
 
 				const float DistanceFromCameraToNumber = (CameraTransform.GetLocation() - NumberLocation).Size();
@@ -354,14 +358,14 @@ void UIMGNumberPopComponent_MeshText::SetMaterialParameters(const FIMGNumberPopR
 				RGBAScaleRotationParameter.B = NewDamageNumberInfo.DamageNumberArray[FMath::Min(DamageNumberArrayLength - 1, NumberIndex)];
 				RGBAScaleRotationParameter.A = FMath::Sign(CameraSpaceDirection.X) * NumberOfNumberRotations;
 
-				const FName ScaleRotationAngleParameterName = ScaleRotationAngleParameterNames[NumberIndex];
+				const FName ScaleRotationAngleParameterName = DigitMaterialBindings[NumberIndex].ScaleRotationAngle;
 				MeshMID->SetVectorParameterValue(ScaleRotationAngleParameterName, RGBAScaleRotationParameter);
 
-				FLinearColor RGBADurationParameter;
+				FLinearColor RGBADurationParameter(0.f, 0.f, 0.f, 0.f);
 				RGBADurationParameter.R = RealGameTime + ComponentLifespan;
 				RGBADurationParameter.G = FMath::FRand();
 
-				const FName DurationParameterName = DurationParameterNames[NumberIndex];
+				const FName DurationParameterName = DigitMaterialBindings[NumberIndex].Duration;
 				MeshMID->SetVectorParameterValue(DurationParameterName, RGBADurationParameter);
 			}
 

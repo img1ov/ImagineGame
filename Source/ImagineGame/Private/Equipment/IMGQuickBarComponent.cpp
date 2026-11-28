@@ -88,13 +88,13 @@ void UIMGQuickBarComponent::HandlePossessedPawnChanged(APawn* OldPawn, APawn* Ne
 
 void UIMGQuickBarComponent::CycleActiveSlotForward()
 {
-	if (Slots.Num() < 2)
+	if (Slots.IsEmpty())
 	{
 		return;
 	}
 
-	const int32 OldIndex = (ActiveSlotIndex < 0 ? Slots.Num()-1 : ActiveSlotIndex);
-	int32 NewIndex = ActiveSlotIndex;
+	const int32 OldIndex = Slots.IsValidIndex(ActiveSlotIndex) ? ActiveSlotIndex : Slots.Num() - 1;
+	int32 NewIndex = OldIndex;
 	do
 	{
 		NewIndex = (NewIndex + 1) % Slots.Num();
@@ -108,13 +108,13 @@ void UIMGQuickBarComponent::CycleActiveSlotForward()
 
 void UIMGQuickBarComponent::CycleActiveSlotBackward()
 {
-	if (Slots.Num() < 2)
+	if (Slots.IsEmpty())
 	{
 		return;
 	}
 
-	const int32 OldIndex = (ActiveSlotIndex < 0 ? Slots.Num()-1 : ActiveSlotIndex);
-	int32 NewIndex = ActiveSlotIndex;
+	const int32 OldIndex = Slots.IsValidIndex(ActiveSlotIndex) ? ActiveSlotIndex : 0;
+	int32 NewIndex = OldIndex;
 	do
 	{
 		NewIndex = (NewIndex - 1 + Slots.Num()) % Slots.Num();
@@ -141,7 +141,7 @@ void UIMGQuickBarComponent::EquipItemInSlot()
 				if (UIMGEquipmentManagerComponent* EquipmentManager = FindEquipmentManager())
 				{
 					const uint32 Revision = SelectionRevision;
-					UIMGEquipmentInstance* NewEquipment = EquipmentManager->EquipItem(EquipDef);
+					UIMGEquipmentInstance* NewEquipment = EquipmentManager->EquipItem(EquipDef, SlotItem);
 					if (IsValid(NewEquipment))
 					{
 						// Actor construction or OnEquipped can change the selection or possession synchronously.
@@ -149,7 +149,6 @@ void UIMGQuickBarComponent::EquipItemInSlot()
 							ActiveSlotPawn.Get() == GetPawn<APawn>())
 						{
 							EquippedItem = NewEquipment;
-							EquippedItem->SetInstigator(SlotItem);
 						}
 						else if (IsValid(EquipmentManager))
 						{
@@ -193,7 +192,7 @@ UIMGEquipmentManagerComponent* UIMGQuickBarComponent::FindEquipmentManager() con
 
 void UIMGQuickBarComponent::SetActiveSlotIndex_Implementation(int32 NewIndex)
 {
-	if (bEndingPlay || !Slots.IsValidIndex(NewIndex))
+	if (!HasAuthority() || bEndingPlay || !Slots.IsValidIndex(NewIndex))
 	{
 		return;
 	}
@@ -239,7 +238,7 @@ int32 UIMGQuickBarComponent::GetNextFreeItemSlot() const
 
 void UIMGQuickBarComponent::AddItemToSlot(int32 SlotIndex, UIMGInventoryItemInstance* Item)
 {
-	if (Slots.IsValidIndex(SlotIndex) && (Item != nullptr))
+	if (HasAuthority() && !bEndingPlay && Slots.IsValidIndex(SlotIndex) && IsValid(Item))
 	{
 		if (Slots[SlotIndex] == nullptr)
 		{
@@ -251,7 +250,7 @@ void UIMGQuickBarComponent::AddItemToSlot(int32 SlotIndex, UIMGInventoryItemInst
 
 UIMGInventoryItemInstance* UIMGQuickBarComponent::RemoveItemFromSlot(int32 SlotIndex)
 {
-	if (!Slots.IsValidIndex(SlotIndex))
+	if (!HasAuthority() || bEndingPlay || !Slots.IsValidIndex(SlotIndex))
 	{
 		return nullptr;
 	}
@@ -283,6 +282,10 @@ void UIMGQuickBarComponent::OnRep_Slots()
 	Message.Owner = GetOwner();
 	Message.Slots = Slots;
 
+	if (!UGameplayMessageSubsystem::HasInstance(this))
+	{
+		return;
+	}
 	UGameplayMessageSubsystem& MessageSystem = UGameplayMessageSubsystem::Get(this);
 	MessageSystem.BroadcastMessage(TAG_IMG_QuickBar_Message_SlotsChanged, Message);
 }
@@ -293,6 +296,10 @@ void UIMGQuickBarComponent::OnRep_ActiveSlotIndex()
 	Message.Owner = GetOwner();
 	Message.ActiveIndex = ActiveSlotIndex;
 
+	if (!UGameplayMessageSubsystem::HasInstance(this))
+	{
+		return;
+	}
 	UGameplayMessageSubsystem& MessageSystem = UGameplayMessageSubsystem::Get(this);
 	MessageSystem.BroadcastMessage(TAG_IMG_QuickBar_Message_ActiveIndexChanged, Message);
 }

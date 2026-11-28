@@ -31,7 +31,7 @@ public:
 
 	//Cool down time between pickups in seconds
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Pickup")
-	int32 SpawnCoolDownSeconds;
+	int32 SpawnCoolDownSeconds = 30;
 
 	//Sound to play when picked up
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Pickup")

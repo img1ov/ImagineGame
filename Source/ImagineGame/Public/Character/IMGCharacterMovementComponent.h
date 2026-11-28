@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Character/IMGStance.h"
 #include "GameFramework/CharacterMovementReplication.h"
 #include "Character/IMGMovementSimulationContext.h"
 #include "Character/Ragdoll/IMGCustomMovementMode_Ragdoll.h"
@@ -83,13 +84,6 @@ struct IMAGINEGAME_API FIMGCharacterMoveResponseDataContainer : FCharacterMoveRe
 	virtual bool Serialize(UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap) override;
 };
 
-UENUM(BlueprintType)
-enum class EIMGStance : uint8
-{
-	Stand,
-	Crouch,
-	Crawl
-};
 
 class UIMGCharacterMovementComponent;
 
@@ -158,7 +152,6 @@ struct FIMGMovementRequestRuntime
 	bool bHasRequestInput = false;
 	FMovementSimulationContext Context;
 	FMovementSimulationContext AuthorityContext;
-	TArray<uint32, TInlineAllocator<8>> AuthorityParameterRevisions;
 	uint32 AuthorityContextGeneration = 0;
 	bool bContextApplied = false;
 	uint32 ParameterHash = 0;

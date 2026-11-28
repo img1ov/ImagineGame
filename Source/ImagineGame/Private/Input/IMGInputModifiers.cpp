@@ -40,21 +40,25 @@ FInputActionValue UIMGSettingBasedScalar::ModifyRaw_Implementation(const UEnhanc
 	{
 		if (UIMGLocalPlayer* LocalPlayer = IMGInputModifiersHelpers::GetLocalPlayer(PlayerInput))
 		{
-			const UClass* SettingsClass = UIMGSettingsShared::StaticClass();
 			UIMGSettingsShared* SharedSettings = LocalPlayer->GetSharedSettings();
-
-			const bool bHasCachedProperty = PropertyCache.Num() == 3;
-
-			const FProperty* XAxisValue = bHasCachedProperty ? PropertyCache[0] : SettingsClass->FindPropertyByName(XAxisScalarSettingName);
-			const FProperty* YAxisValue = bHasCachedProperty ? PropertyCache[1] : SettingsClass->FindPropertyByName(YAxisScalarSettingName);
-			const FProperty* ZAxisValue = bHasCachedProperty ? PropertyCache[2] : SettingsClass->FindPropertyByName(ZAxisScalarSettingName);
-
-			if (PropertyCache.IsEmpty())
+			if (!SharedSettings)
 			{
-				PropertyCache.Emplace(XAxisValue);
-				PropertyCache.Emplace(YAxisValue);
-				PropertyCache.Emplace(ZAxisValue);
+				return CurrentValue;
 			}
+			const UClass* SettingsClass = SharedSettings->GetClass();
+			const auto ResolveProperty = [SettingsClass](FName Name, TWeakFieldPtr<const FDoubleProperty>& Cache)
+			{
+				const FDoubleProperty* Property = Cache.Get();
+				if (!Property || Property->GetFName() != Name || !SettingsClass->IsChildOf(Property->GetOwnerStruct()))
+				{
+					Property = FindFProperty<FDoubleProperty>(SettingsClass, Name);
+					Cache = Property;
+				}
+				return Property;
+			};
+			const FDoubleProperty* XAxisValue = ResolveProperty(XAxisScalarSettingName, XAxisProperty);
+			const FDoubleProperty* YAxisValue = ResolveProperty(YAxisScalarSettingName, YAxisProperty);
+			const FDoubleProperty* ZAxisValue = ResolveProperty(ZAxisScalarSettingName, ZAxisProperty);
 
 			FVector ScalarToUse = FVector(1.0, 1.0, 1.0);
 
@@ -95,19 +99,24 @@ FInputActionValue UIMGInputModifierDeadZone::ModifyRaw_Implementation(const UEnh
 	}
 
 	UIMGSettingsShared* Settings = LocalPlayer->GetSharedSettings();
-	ensure(Settings);
+	if (!ensure(Settings))
+	{
+		return CurrentValue;
+	}
 
 	float LowerThreshold =
 		(DeadzoneStick == EDeadzoneStick::MoveStick) ?
 		Settings->GetGamepadMoveStickDeadZone() :
 		Settings->GetGamepadLookStickDeadZone();
 
-	LowerThreshold = FMath::Clamp(LowerThreshold, 0.0f, 1.0f);
+	LowerThreshold = FMath::IsFinite(LowerThreshold) ? FMath::Clamp(LowerThreshold, 0.0f, 1.0f) : 0.f;
+	const float EffectiveUpperThreshold = FMath::IsFinite(UpperThreshold)
+		? FMath::Max(UpperThreshold, LowerThreshold + KINDA_SMALL_NUMBER) : 1.f;
 
-	auto DeadZoneLambda = [LowerThreshold, this](const float AxisVal)
+	auto DeadZoneLambda = [LowerThreshold, EffectiveUpperThreshold](const float AxisVal)
 	{
 		// We need to translate and scale the input to the +/- 1 range after removing the dead zone.
-		return FMath::Min(1.f, (FMath::Max(0.f, FMath::Abs(AxisVal) - LowerThreshold) / (UpperThreshold - LowerThreshold))) * FMath::Sign(AxisVal);
+		return FMath::Min(1.f, (FMath::Max(0.f, FMath::Abs(AxisVal) - LowerThreshold) / (EffectiveUpperThreshold - LowerThreshold))) * FMath::Sign(AxisVal);
 	};
 
 	FVector NewValue = CurrentValue.Get<FVector>();

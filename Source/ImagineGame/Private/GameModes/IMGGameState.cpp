@@ -94,21 +94,26 @@ void AIMGGameState::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	if (GetLocalRole() == ROLE_Authority)
+	if (HasAuthority())
 	{
-		ServerFPS = GAverageFPS;
+		ServerFPSUpdateElapsed += DeltaSeconds;
+		if (ServerFPSUpdateElapsed >= 0.5f)
+		{
+			ServerFPSUpdateElapsed = 0.f;
+			ServerFPS = GAverageFPS;
+		}
 	}
 }
 
-void AIMGGameState::MulticastMessageToClients_Implementation(const FIMGVerbMessage Message)
+void AIMGGameState::MulticastMessageToClients_Implementation(const FIMGVerbMessage& Message)
 {
-	if (GetNetMode() == NM_Client)
+	if (GetNetMode() == NM_Client && UGameplayMessageSubsystem::HasInstance(this))
 	{
 		UGameplayMessageSubsystem::Get(this).BroadcastMessage(Message.Verb, Message);
 	}
 }
 
-void AIMGGameState::MulticastReliableMessageToClients_Implementation(const FIMGVerbMessage Message)
+void AIMGGameState::MulticastReliableMessageToClients_Implementation(const FIMGVerbMessage& Message)
 {
 	MulticastMessageToClients_Implementation(Message);
 }

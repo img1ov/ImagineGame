@@ -3,7 +3,11 @@
 #include "Engine/GameInstance.h"
 #include "Components/GameFrameworkComponentManager.h"
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
+#include "Abilities/GameplayAbility.h"
+#include "AttributeSet.h"
+#include "Engine/DataTable.h"
 #include "Engine/World.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Player/IMGPlayerState.h" //@TODO: For the fname
 #include "GameFeatures/GameFeatureAction_WorldActionBase.h"
 
@@ -20,23 +24,33 @@
 
 void UGameFeatureAction_AddAbilities::OnGameFeatureActivating(FGameFeatureActivatingContext& Context)
 {
-	FPerContextData& ActiveData = ContextData.FindOrAdd(Context);
+	TSharedPtr<FPerContextData>& ContextEntry = ContextData.FindOrAdd(Context);
+	if (!ContextEntry)
+	{
+		ContextEntry = MakeShared<FPerContextData>();
+	}
+	const TSharedPtr<FPerContextData> ContextGuard = ContextEntry;
+	FPerContextData& ActiveData = *ContextGuard;
+	ActiveData.bDeactivating = true;
 
 	if (!ensureAlways(ActiveData.ActiveExtensions.IsEmpty()) ||
 		!ensureAlways(ActiveData.ComponentRequests.IsEmpty()))
 	{
 		Reset(ActiveData);
 	}
+	ActiveData.bDeactivating = false;
 	Super::OnGameFeatureActivating(Context);
 }
 
 void UGameFeatureAction_AddAbilities::OnGameFeatureDeactivating(FGameFeatureDeactivatingContext& Context)
 {
 	Super::OnGameFeatureDeactivating(Context);
-	FPerContextData* ActiveData = ContextData.Find(Context);
+	const TSharedPtr<FPerContextData> ActiveData = ContextData.FindRef(Context);
 
 	if (ensure(ActiveData))
 	{
+		ContextData.Remove(Context);
+		ActiveData->bDeactivating = true;
 		Reset(*ActiveData);
 	}
 }
@@ -104,7 +118,13 @@ void UGameFeatureAction_AddAbilities::AddToWorld(const FWorldContext& WorldConte
 {
 	UWorld* World = WorldContext.World();
 	UGameInstance* GameInstance = WorldContext.OwningGameInstance;
-	FPerContextData& ActiveData = ContextData.FindOrAdd(ChangeContext);
+	TSharedPtr<FPerContextData>& ContextEntry = ContextData.FindOrAdd(ChangeContext);
+	if (!ContextEntry)
+	{
+		ContextEntry = MakeShared<FPerContextData>();
+	}
+	const TSharedPtr<FPerContextData> ContextGuard = ContextEntry;
+	FPerContextData& ActiveData = *ContextGuard;
 
 	if ((GameInstance != nullptr) && (World != nullptr) && World->IsGameWorld())
 	{
@@ -132,7 +152,19 @@ void UGameFeatureAction_AddAbilities::Reset(FPerContextData& ActiveData)
 	while (!ActiveData.ActiveExtensions.IsEmpty())
 	{
 		auto ExtensionIt = ActiveData.ActiveExtensions.CreateIterator();
-		RemoveActorAbilities(ExtensionIt->Key, ActiveData);
+		if (AActor* Actor = ExtensionIt->Key.Get())
+		{
+			RemoveActorAbilities(Actor, ActiveData);
+		}
+		else
+		{
+			const TSharedPtr<FActorExtensions> Extensions = ExtensionIt->Value;
+			ExtensionIt.RemoveCurrent();
+			if (Extensions)
+			{
+				RemoveGrantedExtensions(*Extensions);
+			}
+		}
 	}
 
 	ActiveData.ComponentRequests.Empty();
@@ -140,8 +172,8 @@ void UGameFeatureAction_AddAbilities::Reset(FPerContextData& ActiveData)
 
 void UGameFeatureAction_AddAbilities::HandleActorExtension(AActor* Actor, FName EventName, int32 EntryIndex, FGameFeatureStateChangeContext ChangeContext)
 {
-	FPerContextData* ActiveData = ContextData.Find(ChangeContext);
-	if (AbilitiesList.IsValidIndex(EntryIndex) && ActiveData)
+	const TSharedPtr<FPerContextData> ActiveData = ContextData.FindRef(ChangeContext);
+	if (AbilitiesList.IsValidIndex(EntryIndex) && ActiveData && !ActiveData->bDeactivating)
 	{
 		const FGameFeatureAbilitiesEntry& Entry = AbilitiesList[EntryIndex];
 		if ((EventName == UGameFrameworkComponentManager::NAME_ExtensionRemoved) || (EventName == UGameFrameworkComponentManager::NAME_ReceiverRemoved))
@@ -157,100 +189,128 @@ void UGameFeatureAction_AddAbilities::HandleActorExtension(AActor* Actor, FName 
 
 void UGameFeatureAction_AddAbilities::AddActorAbilities(AActor* Actor, const FGameFeatureAbilitiesEntry& AbilitiesEntry, FPerContextData& ActiveData)
 {
-	check(Actor);
-	if (!Actor->HasAuthority())
+	if (!IsValid(Actor) || !Actor->HasAuthority() || ActiveData.bDeactivating || ActiveData.ActiveExtensions.Contains(Actor))
 	{
 		return;
 	}
-
-	// early out if Actor already has ability extensions applied
-	if (ActiveData.ActiveExtensions.Find(Actor) != nullptr)
+	UIMGAbilitySystemComponent* ASC = Cast<UIMGAbilitySystemComponent>(
+		FindOrAddComponentForActor<UAbilitySystemComponent>(Actor, AbilitiesEntry, ActiveData));
+	if (!IsValid(ASC) || ActiveData.bDeactivating || !IsValid(Actor) || ActiveData.ActiveExtensions.Contains(Actor))
 	{
 		return;
 	}
-
-	if (UAbilitySystemComponent* AbilitySystemComponent = FindOrAddComponentForActor<UAbilitySystemComponent>(Actor, AbilitiesEntry, ActiveData))
+	const TWeakObjectPtr<AActor> ActorKey = Actor;
+	const TSharedPtr<FActorExtensions> Extensions = MakeShared<FActorExtensions>();
+	Extensions->AbilitySystem = ASC;
+	ActiveData.ActiveExtensions.Add(ActorKey, Extensions);
+	const auto CanContinue = [&]()
 	{
-		UIMGAbilitySystemComponent* IMGASC = CastChecked<UIMGAbilitySystemComponent>(AbilitySystemComponent);
-		FActorExtensions AddedExtensions;
-		AddedExtensions.Abilities.Reserve(AbilitiesEntry.GrantedAbilities.Num());
-		AddedExtensions.Attributes.Reserve(AbilitiesEntry.GrantedAttributes.Num());
-		AddedExtensions.AbilitySetHandles.Reserve(AbilitiesEntry.GrantedAbilitySets.Num());
-
-		for (const FIMGAbilityGrant& Ability : AbilitiesEntry.GrantedAbilities)
+		return !ActiveData.bDeactivating && ActorKey.IsValid() && !ActorKey->IsActorBeingDestroyed() &&
+			Extensions->AbilitySystem.IsValid() && !ASC->IsBeingDestroyed() &&
+			ActiveData.ActiveExtensions.FindRef(ActorKey) == Extensions;
+	};
+	for (const FIMGAbilityGrant& Grant : AbilitiesEntry.GrantedAbilities)
+	{
+		if (TSubclassOf<UGameplayAbility> AbilityClass = Grant.AbilityType.LoadSynchronous())
 		{
-			if (!Ability.AbilityType.IsNull())
+			if (!CanContinue())
 			{
-				FGameplayAbilitySpec NewAbilitySpec(Ability.AbilityType.LoadSynchronous());
-				FGameplayAbilitySpecHandle AbilityHandle = AbilitySystemComponent->GiveAbility(NewAbilitySpec);
-
-				AddedExtensions.Abilities.Add(AbilityHandle);
+				RemoveGrantedExtensions(*Extensions);
+				return;
+			}
+			FGameplayAbilitySpec Spec(AbilityClass);
+			Extensions->Abilities.Add(ASC->GiveAbility(Spec));
+			if (!CanContinue())
+			{
+				RemoveGrantedExtensions(*Extensions);
+				return;
 			}
 		}
-
-		for (const FIMGAttributeSetGrant& Attributes : AbilitiesEntry.GrantedAttributes)
-		{
-			if (!Attributes.AttributeSetType.IsNull())
-			{
-				TSubclassOf<UAttributeSet> SetType = Attributes.AttributeSetType.LoadSynchronous();
-				if (SetType)
-				{
-					UAttributeSet* NewSet = NewObject<UAttributeSet>(AbilitySystemComponent->GetOwner(), SetType);
-					if (!Attributes.InitializationData.IsNull())
-					{
-						UDataTable* InitData = Attributes.InitializationData.LoadSynchronous();
-						if (InitData)
-						{
-							NewSet->InitFromMetaDataTable(InitData);
-						}
-					}
-
-					AddedExtensions.Attributes.Add(NewSet);
-					IMGASC->AddRuntimeAttributeSet(NewSet);
-				}
-			}
-		}
-
-		for (const TSoftObjectPtr<const UIMGAbilitySet>& SetPtr : AbilitiesEntry.GrantedAbilitySets)
-		{
-			if (const UIMGAbilitySet* Set = SetPtr.Get())
-			{
-				Set->GiveToAbilitySystem(IMGASC, &AddedExtensions.AbilitySetHandles.AddDefaulted_GetRef());
-			}
-		}
-
-		ActiveData.ActiveExtensions.Add(Actor, AddedExtensions);
 	}
-	else
+	for (const FIMGAttributeSetGrant& Grant : AbilitiesEntry.GrantedAttributes)
 	{
-		UE_LOG(LogGameFeatures, Error, TEXT("Failed to find/add an ability component to '%s'. Abilities will not be granted."), *Actor->GetPathName());
+		if (TSubclassOf<UAttributeSet> SetClass = Grant.AttributeSetType.LoadSynchronous())
+		{
+			if (!CanContinue())
+			{
+				RemoveGrantedExtensions(*Extensions);
+				return;
+			}
+			UAttributeSet* Set = NewObject<UAttributeSet>(ASC->GetOwner(), SetClass);
+			const TStrongObjectPtr<UAttributeSet> SetGuard(Set);
+			if (UDataTable* Data = Grant.InitializationData.LoadSynchronous())
+			{
+				Set->InitFromMetaDataTable(Data);
+			}
+			if (!CanContinue())
+			{
+				RemoveGrantedExtensions(*Extensions);
+				return;
+			}
+			Extensions->Attributes.Add(Set);
+			ASC->AddRuntimeAttributeSet(Set);
+			if (!CanContinue())
+			{
+				RemoveGrantedExtensions(*Extensions);
+				return;
+			}
+		}
+	}
+	for (const TSoftObjectPtr<const UIMGAbilitySet>& SetPtr : AbilitiesEntry.GrantedAbilitySets)
+	{
+		if (const UIMGAbilitySet* Set = SetPtr.Get())
+		{
+			// Grant callbacks may remove this actor's record; never pass a map/array element into them.
+			FIMGAbilitySet_GrantedHandles Handles;
+			Set->GiveToAbilitySystem(ASC, &Handles);
+			Extensions->AbilitySetHandles.Add(MoveTemp(Handles));
+			if (!CanContinue())
+			{
+				RemoveGrantedExtensions(*Extensions);
+				return;
+			}
+		}
+	}
+}
+
+void UGameFeatureAction_AddAbilities::RemoveGrantedExtensions(FActorExtensions& Extensions)
+{
+	const TWeakObjectPtr<UIMGAbilitySystemComponent> WeakASC = Extensions.AbilitySystem;
+	const auto Attributes = MoveTemp(Extensions.Attributes);
+	const auto Abilities = MoveTemp(Extensions.Abilities);
+	auto AbilitySets = MoveTemp(Extensions.AbilitySetHandles);
+	Extensions.Attributes.Reset();
+	Extensions.Abilities.Reset();
+	Extensions.AbilitySetHandles.Reset();
+	for (const TWeakObjectPtr<UAttributeSet>& Attribute : Attributes)
+	{
+		if (WeakASC.IsValid() && Attribute.IsValid())
+		{
+			WeakASC->RemoveRuntimeAttributeSet(Attribute.Get());
+		}
+	}
+	for (FGameplayAbilitySpecHandle Handle : Abilities)
+	{
+		if (WeakASC.IsValid())
+		{
+			WeakASC->SetRemoveAbilityOnEnd(Handle);
+		}
+	}
+	for (FIMGAbilitySet_GrantedHandles& Handles : AbilitySets)
+	{
+		if (WeakASC.IsValid())
+		{
+			Handles.TakeFromAbilitySystem(WeakASC.Get());
+		}
 	}
 }
 
 void UGameFeatureAction_AddAbilities::RemoveActorAbilities(AActor* Actor, FPerContextData& ActiveData)
 {
-	if (FActorExtensions* ActorExtensions = ActiveData.ActiveExtensions.Find(Actor))
+	TSharedPtr<FActorExtensions> Extensions;
+	if (ActiveData.ActiveExtensions.RemoveAndCopyValue(Actor, Extensions) && Extensions)
 	{
-		if (UAbilitySystemComponent* AbilitySystemComponent = Actor->FindComponentByClass<UAbilitySystemComponent>())
-		{
-			UIMGAbilitySystemComponent* IMGASC = CastChecked<UIMGAbilitySystemComponent>(AbilitySystemComponent);
-			for (UAttributeSet* AttribSetInstance : ActorExtensions->Attributes)
-			{
-				IMGASC->RemoveRuntimeAttributeSet(AttribSetInstance);
-			}
-
-			for (FGameplayAbilitySpecHandle AbilityHandle : ActorExtensions->Abilities)
-			{
-				AbilitySystemComponent->SetRemoveAbilityOnEnd(AbilityHandle);
-			}
-
-			for (FIMGAbilitySet_GrantedHandles& SetHandle : ActorExtensions->AbilitySetHandles)
-			{
-				SetHandle.TakeFromAbilitySystem(IMGASC);
-			}
-		}
-
-		ActiveData.ActiveExtensions.Remove(Actor);
+		RemoveGrantedExtensions(*Extensions);
 	}
 }
 

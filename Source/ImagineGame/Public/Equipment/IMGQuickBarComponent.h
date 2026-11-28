@@ -67,7 +67,7 @@ private:
 	UIMGEquipmentManagerComponent* FindEquipmentManager() const;
 
 protected:
-	UPROPERTY()
+	UPROPERTY(EditDefaultsOnly, Category=QuickBar, meta=(ClampMin="1"))
 	int32 NumSlots = 3;
 
 	UFUNCTION()

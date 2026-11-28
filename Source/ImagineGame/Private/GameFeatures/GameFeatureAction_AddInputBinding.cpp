@@ -25,22 +25,32 @@
 
 void UGameFeatureAction_AddInputBinding::OnGameFeatureActivating(FGameFeatureActivatingContext& Context)
 {
-	FPerContextData& ActiveData = ContextData.FindOrAdd(Context);
+	TSharedPtr<FPerContextData>& ContextEntry = ContextData.FindOrAdd(Context);
+	if (!ContextEntry)
+	{
+		ContextEntry = MakeShared<FPerContextData>();
+	}
+	const TSharedPtr<FPerContextData> ContextGuard = ContextEntry;
+	FPerContextData& ActiveData = *ContextGuard;
+	ActiveData.bDeactivating = true;
 	if (!ensure(ActiveData.ExtensionRequestHandles.IsEmpty()) ||
 		!ensure(ActiveData.PawnsAddedTo.IsEmpty()))
 	{
 		Reset(ActiveData);
 	}
+	ActiveData.bDeactivating = false;
 	Super::OnGameFeatureActivating(Context);
 }
 
 void UGameFeatureAction_AddInputBinding::OnGameFeatureDeactivating(FGameFeatureDeactivatingContext& Context)
 {
 	Super::OnGameFeatureDeactivating(Context);
-	FPerContextData* ActiveData = ContextData.Find(Context);
+	const TSharedPtr<FPerContextData> ActiveData = ContextData.FindRef(Context);
 
 	if (ensure(ActiveData))
 	{
+		ContextData.Remove(Context);
+		ActiveData->bDeactivating = true;
 		Reset(*ActiveData);
 	}
 }
@@ -71,7 +81,13 @@ void UGameFeatureAction_AddInputBinding::AddToWorld(const FWorldContext& WorldCo
 {
 	UWorld* World = WorldContext.World();
 	UGameInstance* GameInstance = WorldContext.OwningGameInstance;
-	FPerContextData& ActiveData = ContextData.FindOrAdd(ChangeContext);
+	TSharedPtr<FPerContextData>& ContextEntry = ContextData.FindOrAdd(ChangeContext);
+	if (!ContextEntry)
+	{
+		ContextEntry = MakeShared<FPerContextData>();
+	}
+	const TSharedPtr<FPerContextData> ContextGuard = ContextEntry;
+	FPerContextData& ActiveData = *ContextGuard;
 
 	if ((GameInstance != nullptr) && (World != nullptr) && World->IsGameWorld())
 	{
@@ -101,7 +117,12 @@ void UGameFeatureAction_AddInputBinding::HandlePawnExtension(AActor* Actor, FNam
 	FGameFeatureStateChangeContext ChangeContext)
 {
 	APawn* AsPawn = CastChecked<APawn>(Actor);
-	FPerContextData& ActiveData = ContextData.FindOrAdd(ChangeContext);
+	const TSharedPtr<FPerContextData> ContextGuard = ContextData.FindRef(ChangeContext);
+	if (!ContextGuard || ContextGuard->bDeactivating)
+	{
+		return;
+	}
+	FPerContextData& ActiveData = *ContextGuard;
 
 	if ((EventName == UGameFrameworkComponentManager::NAME_ExtensionRemoved) || (EventName == UGameFrameworkComponentManager::NAME_ReceiverRemoved))
 	{
@@ -110,6 +131,10 @@ void UGameFeatureAction_AddInputBinding::HandlePawnExtension(AActor* Actor, FNam
 	else if ((EventName == UGameFrameworkComponentManager::NAME_ExtensionAdded) || (EventName == UIMGHeroComponent::NAME_BindInputsNow))
 	{
 		AddInputMappingForPlayer(AsPawn, ActiveData);
+	}
+	if (ActiveData.bDeactivating)
+	{
+		Reset(ActiveData);
 	}
 }
 

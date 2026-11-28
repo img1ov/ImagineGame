@@ -238,6 +238,7 @@ private:
 
 	const FSlateBrush* ActorCanvasArrowBrush = nullptr;
 
+	mutable TArray<const FSlot*> SortedSlots;
 	mutable int32 NextArrowIndex = 0;
 	mutable int32 ArrowIndexLastUpdate = 0;
 

@@ -457,9 +457,13 @@ void UIMGExperienceManagerComponent::OnExperienceFullLoadCompleted()
 	{
 		return;
 	}
-#if !UE_SERVER
-	UIMGSettingsLocal::Get()->OnExperienceLoaded();
-#endif
+if (GetNetMode() != NM_DedicatedServer)
+	{
+		if (UIMGSettingsLocal* Settings = UIMGSettingsLocal::Get())
+		{
+			Settings->OnExperienceLoaded();
+		}
+	}
 }
 
 void UIMGExperienceManagerComponent::FailExperienceLoad(const FString& Reason)

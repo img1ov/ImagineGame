@@ -22,9 +22,11 @@ void UGameFeatureAction_AddWidgets::OnGameFeatureDeactivating(FGameFeatureDeacti
 {
 	Super::OnGameFeatureDeactivating(Context);
 
-	FPerContextData* ActiveData = ContextData.Find(Context);
+	const TSharedPtr<FPerContextData> ActiveData = ContextData.FindRef(Context);
 	if (ensure(ActiveData))
 	{
+		ContextData.Remove(Context);
+		ActiveData->bDeactivating = true;
 		Reset(*ActiveData);
 	}
 }
@@ -91,7 +93,10 @@ void UGameFeatureAction_AddWidgets::AddToWorld(const FWorldContext& WorldContext
 {
 	UWorld* World = WorldContext.World();
 	UGameInstance* GameInstance = WorldContext.OwningGameInstance;
-	FPerContextData& ActiveData = ContextData.FindOrAdd(ChangeContext);
+	TSharedPtr<FPerContextData>& ContextEntry = ContextData.FindOrAdd(ChangeContext);
+	if (!ContextEntry) { ContextEntry = MakeShared<FPerContextData>(); }
+	const TSharedPtr<FPerContextData> ContextGuard = ContextEntry;
+	FPerContextData& ActiveData = *ContextGuard;
 
 	if ((GameInstance != nullptr) && (World != nullptr) && World->IsGameWorld())
 	{
@@ -107,23 +112,49 @@ void UGameFeatureAction_AddWidgets::AddToWorld(const FWorldContext& WorldContext
 	}
 }
 
-void UGameFeatureAction_AddWidgets::Reset(FPerContextData& ActiveData)
+void UGameFeatureAction_AddWidgets::ReleaseWidgets(FPerActorData& ActorData)
 {
-	ActiveData.ComponentRequests.Empty();
-
-	for (TPair<FObjectKey, FPerActorData>& Pair : ActiveData.ActorData)
+	const auto Layouts = MoveTemp(ActorData.LayoutsAdded);
+	auto Extensions = MoveTemp(ActorData.ExtensionHandles);
+	ActorData.LayoutsAdded.Reset();
+	ActorData.ExtensionHandles.Reset();
+	for (const auto& AddedLayout : Layouts)
 	{
-		for (FUIExtensionHandle& Handle : Pair.Value.ExtensionHandles)
+		if (AddedLayout.IsValid())
 		{
-			Handle.Unregister();
+			AddedLayout->DeactivateWidget();
 		}
 	}
-	ActiveData.ActorData.Empty();
+	for (FUIExtensionHandle& Handle : Extensions)
+	{
+		Handle.Unregister();
+	}
+}
+
+void UGameFeatureAction_AddWidgets::Reset(FPerContextData& ActiveData)
+{
+	auto Requests = MoveTemp(ActiveData.ComponentRequests);
+	const auto Actors = MoveTemp(ActiveData.ActorData);
+	ActiveData.ComponentRequests.Reset();
+	ActiveData.ActorData.Reset();
+	Requests.Reset();
+	for (const auto& Pair : Actors)
+	{
+		if (Pair.Value)
+		{
+			ReleaseWidgets(*Pair.Value);
+		}
+	}
 }
 
 void UGameFeatureAction_AddWidgets::HandleActorExtension(AActor* Actor, FName EventName, FGameFeatureStateChangeContext ChangeContext)
 {
-	FPerContextData& ActiveData = ContextData.FindOrAdd(ChangeContext);
+	const TSharedPtr<FPerContextData> ContextGuard = ContextData.FindRef(ChangeContext);
+	if (!ContextGuard || ContextGuard->bDeactivating)
+	{
+		return;
+	}
+	FPerContextData& ActiveData = *ContextGuard;
 	if ((EventName == UGameFrameworkComponentManager::NAME_ExtensionRemoved) || (EventName == UGameFrameworkComponentManager::NAME_ReceiverRemoved))
 	{
 		RemoveWidgets(Actor, ActiveData);
@@ -131,6 +162,10 @@ void UGameFeatureAction_AddWidgets::HandleActorExtension(AActor* Actor, FName Ev
 	else if ((EventName == UGameFrameworkComponentManager::NAME_ExtensionAdded) || (EventName == UGameFrameworkComponentManager::NAME_GameActorReady))
 	{
 		AddWidgets(Actor, ActiveData);
+	}
+	if (ActiveData.bDeactivating)
+	{
+		Reset(ActiveData);
 	}
 }
 
@@ -145,46 +180,48 @@ void UGameFeatureAction_AddWidgets::AddWidgets(AActor* Actor, FPerContextData& A
 
 	if (ULocalPlayer* LocalPlayer = Cast<ULocalPlayer>(HUD->GetOwningPlayerController()->Player))
 	{
-		FPerActorData& ActorData = ActiveData.ActorData.FindOrAdd(HUD);
+		if (ActiveData.ActorData.Contains(HUD) || ActiveData.bDeactivating)
+		{
+			return;
+		}
+		const TSharedPtr<FPerActorData> ActorData = MakeShared<FPerActorData>();
+		ActiveData.ActorData.Add(HUD, ActorData);
 
 		for (const FIMGHUDLayoutRequest& Entry : Layout)
 		{
 			if (TSubclassOf<UCommonActivatableWidget> ConcreteWidgetClass = Entry.LayoutClass.Get())
 			{
-				ActorData.LayoutsAdded.Add(UCommonUIExtensions::PushContentToLayer_ForPlayer(LocalPlayer, Entry.LayerID, ConcreteWidgetClass));
+				ActorData->LayoutsAdded.Add(UCommonUIExtensions::PushContentToLayer_ForPlayer(LocalPlayer, Entry.LayerID, ConcreteWidgetClass));
+				if (ActiveData.bDeactivating || ActiveData.ActorData.FindRef(HUD) != ActorData)
+				{
+					ReleaseWidgets(*ActorData);
+					return;
+				}
 			}
 		}
 
 		UUIExtensionSubsystem* ExtensionSubsystem = HUD->GetWorld()->GetSubsystem<UUIExtensionSubsystem>();
 		for (const FIMGHUDElementEntry& Entry : Widgets)
 		{
-			ActorData.ExtensionHandles.Add(ExtensionSubsystem->RegisterExtensionAsWidgetForContext(Entry.SlotID, LocalPlayer, Entry.WidgetClass.Get(), -1));
+			if (ExtensionSubsystem)
+			{
+				ActorData->ExtensionHandles.Add(ExtensionSubsystem->RegisterExtensionAsWidgetForContext(Entry.SlotID, LocalPlayer, Entry.WidgetClass.Get(), -1));
+			}
+			if (ActiveData.bDeactivating || ActiveData.ActorData.FindRef(HUD) != ActorData)
+			{
+				ReleaseWidgets(*ActorData);
+				return;
+			}
 		}
 	}
 }
 
 void UGameFeatureAction_AddWidgets::RemoveWidgets(AActor* Actor, FPerContextData& ActiveData)
 {
-	AIMGHUD* HUD = CastChecked<AIMGHUD>(Actor);
-
-	// Only unregister if this is the same HUD actor that was registered, there can be multiple active at once on the client
-	FPerActorData* ActorData = ActiveData.ActorData.Find(HUD);
-
-	if (ActorData)
+	TSharedPtr<FPerActorData> ActorData;
+	if (ActiveData.ActorData.RemoveAndCopyValue(Actor, ActorData) && ActorData)
 	{
-		for (TWeakObjectPtr<UCommonActivatableWidget>& AddedLayout : ActorData->LayoutsAdded)
-		{
-			if (AddedLayout.IsValid())
-			{
-				AddedLayout->DeactivateWidget();
-			}
-		}
-
-		for (FUIExtensionHandle& Handle : ActorData->ExtensionHandles)
-		{
-			Handle.Unregister();
-		}
-		ActiveData.ActorData.Remove(HUD);
+		ReleaseWidgets(*ActorData);
 	}
 }
 

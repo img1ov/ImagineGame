@@ -6,7 +6,7 @@
 #include "GameplayCueInterface.h"
 #include "GameplayTagAssetInterface.h"
 #include "Teams/IMGTeamAgentInterface.h"
-#include "Character/IMGCharacterMovementComponent.h"
+#include "Character/IMGStance.h"
 
 #include "IMGCharacter.generated.h"
 

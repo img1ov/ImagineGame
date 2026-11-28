@@ -160,6 +160,13 @@ protected:
 	TWeakObjectPtr<const AActor> CachedViewTarget;
 	TWeakObjectPtr<const APlayerController> CachedViewController;
 
+	// Storage is reused, but raw query results are cleared before leaving BuildCollisionRequest.
+	TArray<const AActor*> CollisionIgnoredScratch;
+	TArray<const UPrimitiveComponent*> CollisionOcclusionScratch;
+	TArray<const AActor*> CollisionPushBeyondScratch;
+	TArray<AActor*> CollisionAttachedScratch;
+	bool bBuildingCollisionRequest = false;
+
 	double PelvisOffset = 0.0;
 	double PelvisOffsetVelocity = 0.0;
 	bool bHasPelvisOffset = false;

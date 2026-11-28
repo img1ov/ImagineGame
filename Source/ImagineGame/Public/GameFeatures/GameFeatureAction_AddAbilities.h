@@ -94,18 +94,20 @@ public:
 private:
 	struct FActorExtensions
 	{
+		TWeakObjectPtr<class UIMGAbilitySystemComponent> AbilitySystem;
 		TArray<FGameplayAbilitySpecHandle> Abilities;
-		TArray<UAttributeSet*> Attributes;
+		TArray<TWeakObjectPtr<UAttributeSet>> Attributes;
 		TArray<FIMGAbilitySet_GrantedHandles> AbilitySetHandles;
 	};
 
 	struct FPerContextData
 	{
-		TMap<AActor*, FActorExtensions> ActiveExtensions;
+		bool bDeactivating = false;
+		TMap<TWeakObjectPtr<AActor>, TSharedPtr<FActorExtensions>> ActiveExtensions;
 		TArray<TSharedPtr<FComponentRequestHandle>> ComponentRequests;
 	};
 
-	TMap<FGameFeatureStateChangeContext, FPerContextData> ContextData;
+	TMap<FGameFeatureStateChangeContext, TSharedPtr<FPerContextData>> ContextData;
 
 	//~ Begin UGameFeatureAction_WorldActionBase interface
 	virtual void AddToWorld(const FWorldContext& WorldContext, const FGameFeatureStateChangeContext& ChangeContext) override;
@@ -115,6 +117,7 @@ private:
 	void HandleActorExtension(AActor* Actor, FName EventName, int32 EntryIndex, FGameFeatureStateChangeContext ChangeContext);
 	void AddActorAbilities(AActor* Actor, const FGameFeatureAbilitiesEntry& AbilitiesEntry, FPerContextData& ActiveData);
 	void RemoveActorAbilities(AActor* Actor, FPerContextData& ActiveData);
+	void RemoveGrantedExtensions(FActorExtensions& Extensions);
 
 	template<class ComponentType>
 	ComponentType* FindOrAddComponentForActor(AActor* Actor, const FGameFeatureAbilitiesEntry& AbilitiesEntry, FPerContextData& ActiveData)

@@ -30,15 +30,27 @@ void UIMGPlayerSpawningManagerComponent::InitializeComponent()
 	FWorldDelegates::LevelAddedToWorld.AddUObject(this, &ThisClass::OnLevelAdded);
 
 	UWorld* World = GetWorld();
-	World->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &ThisClass::HandleOnActorSpawned));
+	ActorSpawnedHandle = World->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &ThisClass::HandleOnActorSpawned));
 
 	for (TActorIterator<AIMGPlayerStart> It(World); It; ++It)
 	{
 		if (AIMGPlayerStart* PlayerStart = *It)
 		{
-			CachedPlayerStarts.Add(PlayerStart);
+			CachedPlayerStarts.AddUnique(PlayerStart);
 		}
 	}
+}
+
+void UIMGPlayerSpawningManagerComponent::UninitializeComponent()
+{
+	FWorldDelegates::LevelAddedToWorld.RemoveAll(this);
+	if (UWorld* World = GetWorld())
+	{
+		World->RemoveOnActorSpawnedHandler(ActorSpawnedHandle);
+	}
+	ActorSpawnedHandle.Reset();
+	CachedPlayerStarts.Reset();
+	Super::UninitializeComponent();
 }
 
 void UIMGPlayerSpawningManagerComponent::OnLevelAdded(ULevel* InLevel, UWorld* InWorld)
@@ -50,7 +62,7 @@ void UIMGPlayerSpawningManagerComponent::OnLevelAdded(ULevel* InLevel, UWorld* I
 			if (AIMGPlayerStart* PlayerStart = Cast<AIMGPlayerStart>(Actor))
 			{
 				ensure(!CachedPlayerStarts.Contains(PlayerStart));
-				CachedPlayerStarts.Add(PlayerStart);
+				CachedPlayerStarts.AddUnique(PlayerStart);
 			}
 		}
 	}
@@ -60,7 +72,7 @@ void UIMGPlayerSpawningManagerComponent::HandleOnActorSpawned(AActor* SpawnedAct
 {
 	if (AIMGPlayerStart* PlayerStart = Cast<AIMGPlayerStart>(SpawnedActor))
 	{
-		CachedPlayerStarts.Add(PlayerStart);
+		CachedPlayerStarts.AddUnique(PlayerStart);
 	}
 }
 

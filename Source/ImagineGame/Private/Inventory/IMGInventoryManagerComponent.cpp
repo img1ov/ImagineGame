@@ -39,9 +39,10 @@ void FIMGInventoryList::PreReplicatedRemove(const TArrayView<int32> RemovedIndic
 {
 	for (int32 Index : RemovedIndices)
 	{
-		FIMGInventoryEntry& Stack = Entries[Index];
-		BroadcastChangeMessage(Stack, /*OldCount=*/ Stack.StackCount, /*NewCount=*/ 0);
-		Stack.LastObservedCount = 0;
+		const FIMGInventoryEntry Previous = Entries[Index];
+		Entries[Index].NotifiedInstance.Reset();
+		Entries[Index].LastObservedCount = 0;
+		BroadcastChangeMessage(Previous.NotifiedInstance.Get(), Previous.LastObservedCount, 0);
 	}
 }
 
@@ -49,9 +50,7 @@ void FIMGInventoryList::PostReplicatedAdd(const TArrayView<int32> AddedIndices, 
 {
 	for (int32 Index : AddedIndices)
 	{
-		FIMGInventoryEntry& Stack = Entries[Index];
-		BroadcastChangeMessage(Stack, /*OldCount=*/ 0, /*NewCount=*/ Stack.StackCount);
-		Stack.LastObservedCount = Stack.StackCount;
+		NotifyEntryChanged(Index);
 	}
 }
 
@@ -59,23 +58,54 @@ void FIMGInventoryList::PostReplicatedChange(const TArrayView<int32> ChangedIndi
 {
 	for (int32 Index : ChangedIndices)
 	{
-		FIMGInventoryEntry& Stack = Entries[Index];
-		check(Stack.LastObservedCount != INDEX_NONE);
-		BroadcastChangeMessage(Stack, /*OldCount=*/ Stack.LastObservedCount, /*NewCount=*/ Stack.StackCount);
-		Stack.LastObservedCount = Stack.StackCount;
+		NotifyEntryChanged(Index);
 	}
 }
 
-void FIMGInventoryList::BroadcastChangeMessage(FIMGInventoryEntry& Entry, int32 OldCount, int32 NewCount)
+void FIMGInventoryList::PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters& Parameters)
 {
+	// This hook also runs when previously unmapped subobjects resolve.
+	for (int32 Index = 0; Index < Entries.Num(); ++Index)
+	{
+		NotifyEntryChanged(Index);
+	}
+}
+
+void FIMGInventoryList::NotifyEntryChanged(int32 Index)
+{
+	if (!Entries.IsValidIndex(Index) || !IsValid(Entries[Index].Instance))
+	{
+		return;
+	}
+	FIMGInventoryEntry& Entry = Entries[Index];
+	UIMGInventoryItemInstance* Current = Entry.Instance;
+	UIMGInventoryItemInstance* Previous = Entry.NotifiedInstance.Get();
+	const int32 OldCount = Entry.LastObservedCount;
+	const int32 NewCount = Entry.StackCount;
+	Entry.NotifiedInstance = Current;
+	Entry.LastObservedCount = NewCount;
+	if (Previous && Previous != Current)
+	{
+		BroadcastChangeMessage(Previous, OldCount, 0);
+	}
+	if (Previous != Current || OldCount != NewCount)
+	{
+		BroadcastChangeMessage(Current, Previous == Current ? OldCount : 0, NewCount);
+	}
+}
+
+void FIMGInventoryList::BroadcastChangeMessage(UIMGInventoryItemInstance* Instance, int32 OldCount, int32 NewCount)
+{
+	if (!IsValid(Instance) || OldCount == NewCount || !UGameplayMessageSubsystem::HasInstance(OwnerComponent))
+	{
+		return;
+	}
 	FIMGInventoryChangeMessage Message;
 	Message.InventoryOwner = OwnerComponent;
-	Message.Instance = Entry.Instance;
+	Message.Instance = Instance;
 	Message.NewCount = NewCount;
 	Message.Delta = NewCount - OldCount;
-
-	UGameplayMessageSubsystem& MessageSystem = UGameplayMessageSubsystem::Get(OwnerComponent->GetWorld());
-	MessageSystem.BroadcastMessage(TAG_IMG_Inventory_Message_StackChanged, Message);
+	UGameplayMessageSubsystem::Get(OwnerComponent).BroadcastMessage(TAG_IMG_Inventory_Message_StackChanged, Message);
 }
 
 UIMGInventoryItemInstance* FIMGInventoryList::AddEntry(TSubclassOf<UIMGInventoryItemDefinition> ItemDef, int32 StackCount)
@@ -178,6 +208,7 @@ UIMGInventoryItemInstance* UIMGInventoryManagerComponent::AddItemDefinition(TSub
 		{
 			AddReplicatedSubObject(Result);
 		}
+		InventoryList.NotifyEntryChanged(InventoryList.Entries.IndexOfByPredicate([Result](const FIMGInventoryEntry& Entry) { return Entry.Instance == Result; }));
 	}
 	return Result;
 }
@@ -197,6 +228,7 @@ UIMGInventoryItemInstance* UIMGInventoryManagerComponent::AddItemInstance(UIMGIn
 	{
 		AddReplicatedSubObject(Result);
 	}
+	InventoryList.NotifyEntryChanged(InventoryList.Entries.IndexOfByPredicate([Result](const FIMGInventoryEntry& Entry) { return Entry.Instance == Result; }));
 	return Result;
 }
 
@@ -213,14 +245,19 @@ void UIMGInventoryManagerComponent::RemoveItemInstance(UIMGInventoryItemInstance
 	}
 }
 
-void UIMGInventoryManagerComponent::RemoveItemAt(int32 Index)
+void UIMGInventoryManagerComponent::RemoveItemAt(int32 Index, bool bNotify)
 {
-	UIMGInventoryItemInstance* Instance = InventoryList.Entries[Index].Instance;
+	const FIMGInventoryEntry Previous = InventoryList.Entries[Index];
+	UIMGInventoryItemInstance* Instance = Previous.Instance;
 	if (Instance && IsUsingRegisteredSubObjectList())
 	{
 		RemoveReplicatedSubObject(Instance);
 	}
 	InventoryList.RemoveEntry(Index);
+	if (bNotify)
+	{
+		InventoryList.BroadcastChangeMessage(Instance, Previous.StackCount, 0);
+	}
 }
 
 TArray<UIMGInventoryItemInstance*> UIMGInventoryManagerComponent::GetAllItems() const
@@ -274,6 +311,7 @@ bool UIMGInventoryManagerComponent::ConsumeItemsByDefinition(TSubclassOf<UIMGInv
 		return false;
 	}
 
+	TArray<FIMGInventoryChangeMessage> Changes;
 	int32 Remaining = NumToConsume;
 	for (int32 Index = InventoryList.Entries.Num() - 1; Index >= 0 && Remaining > 0; --Index)
 	{
@@ -283,18 +321,29 @@ bool UIMGInventoryManagerComponent::ConsumeItemsByDefinition(TSubclassOf<UIMGInv
 			continue;
 		}
 		const int32 Count = FMath::Min(Entry.StackCount, Remaining);
+		FIMGInventoryChangeMessage& Change = Changes.AddDefaulted_GetRef();
+		Change.InventoryOwner = this;
+		Change.Instance = Entry.Instance;
+		Change.NewCount = Entry.StackCount - Count;
+		Change.Delta = -Count;
 		Remaining -= Count;
 		if (Count == Entry.StackCount)
 		{
-			RemoveItemAt(Index);
+			RemoveItemAt(Index, false);
 		}
 		else
 		{
 			Entry.StackCount -= Count;
+			Entry.LastObservedCount = Entry.StackCount;
+			Entry.NotifiedInstance = Entry.Instance;
 			InventoryList.MarkItemDirty(Entry);
 		}
 	}
 
+	for (const FIMGInventoryChangeMessage& Change : Changes)
+	{
+		InventoryList.BroadcastChangeMessage(Change.Instance, Change.NewCount - Change.Delta, Change.NewCount);
+	}
 	return Remaining == 0;
 }
 

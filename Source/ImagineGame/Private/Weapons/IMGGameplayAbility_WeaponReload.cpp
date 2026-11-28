@@ -98,7 +98,7 @@ void UIMGGameplayAbility_WeaponReload::OnMontageInterrupted()
 {
 	if (IsActive() && !bReloadCompleted)
 	{
-		K2_EndAbility();
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
 

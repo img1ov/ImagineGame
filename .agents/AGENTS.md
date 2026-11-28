@@ -3,12 +3,12 @@
 ## 阅读方式
 
 - 每次任务先读本页约定；凡涉及 C++ 方案设计、代码编写、重构或审查，必读 [C++ 工程规范与避坑红线](coding-standards.md)。再按下表选择相关业务主题，先扫标题，再读会影响当前调用链的小节；跨模块时补读上下游。文档中的工程路径以 Git 根目录为基准。
-- 仓库根目录的 [AGENTS.md](../AGENTS.md) 是 Codex 自动发现的入口。按 [OpenAI Docs](https://learn.chatgpt.com/docs/agent-configuration/agents-md)，Codex 沿 Git 根目录至当前工作目录逐层发现约定文件，合计默认上限为 32 KiB。`.agents/` 是主题文档目录，由入口引导按需读取。
+- 仓库根目录的 [AGENTS.md](../AGENTS.md) 只作入口；本页保留通用约定与主题导航，具体机制放对应主题，避免每次任务加载整份业务细节。
 
 ## 工作约定
 
 - **调查收尾必做。** 把源码、配置、资产或工具调查中新确认的长期事实逐项写回 `.agents/` 对应主题。有条目就补充或纠正，结构变化时清理过时内容。区分已验证事实、线索与待验证项，保留源码或资料入口。调查过程、编译/测试结果及逐轮审查记录留在当次回复。
-- **先查证再改。** 核对本地源码、官方资料或可复核案例。改代码前找到现有调用链、同类实现及所属模块，在原职责处扩展。新增 struct 默认写入用户指定的 `.h`。未指定时先调查合适位置，再请用户确定头文件。
+- **先查证再改。** 核对本地源码、官方资料或可复核案例。改代码前找到现有调用链、同类实现及所属模块，在原职责处扩展。新增 struct 默认写入用户指定的 `.h`。未指定时先调查合适位置，再请用户确定头文件；已在当前任务中确认的位置不重复询问。
 - **业务判定归来源，通用调度和执行归消费者。** 来源用自身事实决定是否请求及运行时参数，通过统一入口接入基础机制。消费者不反查来源业务类型。优先分离配置与实现，按实际职责与生命周期提取组件；避免总管理器、重复状态及无效抽象。
 - **项目当前处于实验性开发阶段，不做旧兼容。** 重构或收敛接口时直接替换旧签名、旧字段和旧路径，不保留废弃重载、过渡转发层或旧蓝图/C++ 兼容壳。
 - **结构清晰与防线前置。** 遵循 [coding-standards.md](coding-standards.md) 的函数粒度、无平行数组、参数结构体收口、UHT/Live Coding 反射安全、三端网络与重放边界、热路径零无谓分配及 AnimNode 线程安全约束；方案须写清边界、不改项与不变量，执行须严格守边界。
@@ -29,7 +29,9 @@
 | --- | --- | --- |
 | C++ 工程审美、代码规范、UE/网络/动画避坑与方案交接 | [C++ 工程规范与避坑红线](coding-standards.md) | 全工程 C++（`ImagineGame`、`ShooterCoreRuntime`、`ImagineEditor`） |
 | 模块、命名、引擎/参考路径、编辑器 | [工程与编辑器](project.md) | `Source/ImagineEditor`、项目 Target / Build |
-| Experience、ASC、能力输入、Bot、UI/设置 | [Gameplay 框架](gameplay.md) | `GameModes`、`AbilitySystem`、`Player`、`UI`、`Settings` |
+| Experience、ASC、能力输入、Bot、GameFeature、交互/队伍 | [Gameplay 框架](gameplay.md) | `GameModes`、`AbilitySystem`、`Player`、`GameFeatures`、`Interaction`、`Teams` |
+| UI、前端、指标、性能图、玩家设置 | [UI 与设置](ui-settings.md) | `UI`、`Settings`、`Performance` |
+| 音频/表现、输入修饰器、重放、系统与 Hotfix | [运行时服务](runtime-services.md) | `Audio`、`Feedback`、`Input`、`Replays`、`System`、`Hotfix` |
 | 角色输入、步态、CMC 预测 | [普通移动](locomotion.md) | `Character/IMGHero*`、`IMGCharacterMovementComponent` |
 | Ragdoll GA/自动起身、三端输入重放/身体平滑、GTA 对照与待做、PA/PCA 基线 | [Ragdoll](ragdoll.md) | `Character/Ragdoll`、CMC、Mannequin/Rigs |
 | PA/PCA 跨工程迁移、资料准备、骨骼映射、批量脚本、抖动/滑动诊断 | [PA/PCA 迁移流程](physics-asset-migration.md) | `.agents/tools/physics_asset_migration/run_job.py` |

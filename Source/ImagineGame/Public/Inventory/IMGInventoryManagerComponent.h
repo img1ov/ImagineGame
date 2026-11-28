@@ -59,7 +59,10 @@ private:
 	int32 StackCount = 0;
 
 	UPROPERTY(NotReplicated)
-	int32 LastObservedCount = INDEX_NONE;
+	int32 LastObservedCount = 0;
+
+	UPROPERTY(NotReplicated)
+	TWeakObjectPtr<UIMGInventoryItemInstance> NotifiedInstance;
 };
 
 /** List of inventory items */
@@ -85,6 +88,7 @@ public:
 	void PreReplicatedRemove(const TArrayView<int32> RemovedIndices, int32 FinalSize);
 	void PostReplicatedAdd(const TArrayView<int32> AddedIndices, int32 FinalSize);
 	void PostReplicatedChange(const TArrayView<int32> ChangedIndices, int32 FinalSize);
+	void PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters& Parameters);
 	//~End of FFastArraySerializer contract
 
 	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParms)
@@ -98,7 +102,8 @@ public:
 	void RemoveEntry(int32 Index);
 
 private:
-	void BroadcastChangeMessage(FIMGInventoryEntry& Entry, int32 OldCount, int32 NewCount);
+	void NotifyEntryChanged(int32 Index);
+	void BroadcastChangeMessage(UIMGInventoryItemInstance* Instance, int32 OldCount, int32 NewCount);
 
 private:
 	friend UIMGInventoryManagerComponent;
@@ -159,7 +164,7 @@ public:
 	//~End of UObject interface
 	
 private:
-	void RemoveItemAt(int32 Index);
+	void RemoveItemAt(int32 Index, bool bNotify = true);
 
 	UPROPERTY(Replicated)
 	FIMGInventoryList InventoryList;

@@ -64,12 +64,18 @@ void UIMGReplaySubsystem::CleanupLocalReplays(ULocalPlayer* LocalPlayer, int32 N
 	// TODO this was only tested with the generic file streamer and may not fully work with the save game streamer
 	// This only handles one delete at a time, and will loop until it gets an error or goes below NumReplaysToKeep
 	// It does it this way because each delete may involve a server or save game query that invalidates the replay list
-	if (LocalPlayer != nullptr && LocalPlayerDeletingReplays == nullptr && NumReplaysToKeep != 0)
+	if (LocalPlayer != nullptr && LocalPlayerDeletingReplays == nullptr && NumReplaysToKeep > 0)
 	{
 		LocalPlayerDeletingReplays = LocalPlayer;
 		DeletingReplaysNumberToKeep = NumReplaysToKeep;
 
 		CurrentReplayStreamer = FNetworkReplayStreaming::Get().GetFactory().CreateReplayStreamer();
+		if (!CurrentReplayStreamer.IsValid())
+		{
+			LocalPlayerDeletingReplays = nullptr;
+			DeletingReplaysNumberToKeep = 0;
+			return;
+		}
 		if (CurrentReplayStreamer.IsValid())
 		{
 			// Use the default version to get old version replays as well
@@ -82,9 +88,12 @@ void UIMGReplaySubsystem::CleanupLocalReplays(ULocalPlayer* LocalPlayer, int32 N
 
 void UIMGReplaySubsystem::OnEnumerateStreamsCompleteForDelete(const FEnumerateStreamsResult& Result)
 {
-	if (!CurrentReplayStreamer.IsValid() || !IsValid(LocalPlayerDeletingReplays))
+	if (!Result.WasSuccessful() || !CurrentReplayStreamer.IsValid() || !IsValid(LocalPlayerDeletingReplays))
 	{
-		// Lost context, don't do anything
+		// Release the cleanup gate when its owner or streamer disappears.
+		CurrentReplayStreamer.Reset();
+		LocalPlayerDeletingReplays = nullptr;
+		DeletingReplaysNumberToKeep = 0;
 		return;
 	}
 
@@ -135,7 +144,10 @@ void UIMGReplaySubsystem::OnDeleteReplay(const FDeleteFinishedStreamResult& Dele
 {
 	if (!CurrentReplayStreamer.IsValid() || !IsValid(LocalPlayerDeletingReplays))
 	{
-		// Lost context, don't do anything
+		// Release the cleanup gate when its owner or streamer disappears.
+		CurrentReplayStreamer.Reset();
+		LocalPlayerDeletingReplays = nullptr;
+		DeletingReplaysNumberToKeep = 0;
 		return;
 	}
 

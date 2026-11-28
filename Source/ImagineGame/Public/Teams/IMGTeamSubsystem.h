@@ -35,8 +35,6 @@ public:
 	UPROPERTY()
 	TObjectPtr<UIMGTeamDisplayAsset> DisplayAsset = nullptr;
 
-	UPROPERTY()
-	FOnIMGTeamDisplayAssetChangedDelegate OnTeamDisplayAssetChanged;
 
 public:
 	void SetTeamInfo(AIMGTeamInfoBase* Info);
@@ -144,6 +142,8 @@ public:
 private:
 	UPROPERTY()
 	TMap<int32, FIMGTeamTrackingInfo> TeamMap;
+
+	TMap<int32, FOnIMGTeamDisplayAssetChangedDelegate> TeamDisplayAssetChangedDelegates;
 
 	FDelegateHandle CheatManagerRegistrationHandle;
 };

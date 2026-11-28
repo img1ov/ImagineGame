@@ -19,43 +19,83 @@ uint32 HashMovementScalar(uint32 Hash, T Value)
 
 bool FMovementSimulationContext::IsValid() const
 {
-	if (Revision == 0 || Parameters.IsEmpty() || Parameters.Num() > MaxParameters) { return false; }
-	if (!ParameterRevisions.IsEmpty())
+	if (Revision == 0 || Parameters.IsEmpty() || Parameters.Num() > MaxParameters)
 	{
-		if (ParameterRevisions.Num() != Parameters.Num()) { return false; }
-		for (const uint32 ParameterRevision : ParameterRevisions) { if (ParameterRevision == 0) { return false; } }
+		return false;
 	}
-	for (const float Value : Parameters)
+	for (const FMovementSimulationParameter& Parameter : Parameters)
 	{
-		if (!FMath::IsFinite(Value) || Value < 0.f) { return false; }
+		if (!FMath::IsFinite(Parameter.Value) || Parameter.Value < 0.f)
+		{
+			return false;
+		}
 	}
 	return true;
 }
 
+bool FMovementSimulationContext::HasLocalRevisions() const
+{
+	return !Parameters.IsEmpty() && !Parameters.ContainsByPredicate([](const FMovementSimulationParameter& Parameter)
+	{
+		return Parameter.Revision == 0;
+	});
+}
+
 bool FMovementSimulationContext::HasSameParameters(const FMovementSimulationContext& Other) const
 {
-	return Parameters == Other.Parameters;
+	if (Parameters.Num() != Other.Parameters.Num())
+	{
+		return false;
+	}
+	for (int32 Index = 0; Index < Parameters.Num(); ++Index)
+	{
+		if (Parameters[Index].Value != Other.Parameters[Index].Value)
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 uint32 FMovementSimulationContext::GetParameterHash() const
 {
 	uint32 Hash = 2166136261u;
-	for (const float Value : Parameters)
+	for (const FMovementSimulationParameter& Parameter : Parameters)
 	{
-		Hash = HashMovementScalar(Hash, Value);
+		Hash = HashMovementScalar(Hash, Parameter.Value);
 	}
 	return (Hash ^ static_cast<uint32>(Parameters.Num())) * 16777619u;
 }
 
 bool FMovementSimulationContext::Serialize(FArchive& Ar)
 {
+	static_assert(MaxParameters < (1u << 5));
+	if (Ar.IsSaving() && !IsValid())
+	{
+		Ar.SetError();
+		return false;
+	}
 	Ar.SerializeIntPacked(Revision);
 	uint8 Count = static_cast<uint8>(Parameters.Num());
 	Ar.SerializeBits(&Count, 5);
-	if (Count == 0 || Count > MaxParameters) { Ar.SetError(); return false; }
-	if (Ar.IsLoading()) { Parameters.SetNum(Count); ParameterRevisions.Reset(); }
-	for (float& Value : Parameters) { Ar << Value; }
-	if (!IsValid()) { Ar.SetError(); }
+	if (Count == 0 || Count > MaxParameters)
+	{
+		Ar.SetError();
+		return false;
+	}
+	if (Ar.IsLoading())
+	{
+		Parameters.Reset(Count);
+		Parameters.SetNum(Count);
+	}
+	for (FMovementSimulationParameter& Parameter : Parameters)
+	{
+		Ar << Parameter.Value;
+	}
+	if (!IsValid())
+	{
+		Ar.SetError();
+	}
 	return !Ar.IsError();
 }
 

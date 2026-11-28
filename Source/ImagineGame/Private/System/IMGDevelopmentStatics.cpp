@@ -75,7 +75,7 @@ UWorld* UIMGDevelopmentStatics::FindPlayInEditorAuthorityWorld()
 					// We already have a candidate, see if this one is 'better'
 					if (TestWorld->GetNetMode() < ServerWorld->GetNetMode())
 					{
-						return ServerWorld;
+						ServerWorld = TestWorld;
 					}
 				}
 			}

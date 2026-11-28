@@ -3,6 +3,7 @@
 #include "AbilitySystem/Attributes/IMGCombatSet.h"
 #include "AbilitySystem/Attributes/IMGHealthSet.h"
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
+#include "Character/IMGPawnExtensionComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGCharacterWithAbilities)
 
@@ -25,7 +26,7 @@ void AIMGCharacterWithAbilities::PostInitializeComponents()
 	Super::PostInitializeComponents();
 
 	check(AbilitySystemComponent);
-	AbilitySystemComponent->InitAbilityActorInfo(this, this);
+	UIMGPawnExtensionComponent::FindPawnExtensionComponent(this)->InitializeAbilitySystem(AbilitySystemComponent, this);
 }
 
 UAbilitySystemComponent* AIMGCharacterWithAbilities::GetAbilitySystemComponent() const

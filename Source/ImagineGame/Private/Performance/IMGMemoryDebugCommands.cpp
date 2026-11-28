@@ -76,7 +76,7 @@ FAutoConsoleCommandWithWorldAndArgs GObjListToCollectionCmd(
 	{
 		CollectionNameSuffix = TEXT("_") + Params[0];
 	}
-	const FString CollectionName = FString::Printf(TEXT("_LoadedAssets_%s_%s%s"), *FDateTime::Now().ToString(TEXT("%H%M%S")), *GWorld->GetMapName(), *CollectionNameSuffix);
+	const FString CollectionName = FString::Printf(TEXT("_LoadedAssets_%s_%s%s"), *FDateTime::Now().ToString(TEXT("%H%M%S")), *GetNameSafe(World), *CollectionNameSuffix);
 
 	// Write the collection out
 	const FString CollectionFilePath = WriteCollectionFile(CollectionName, AssetPaths);

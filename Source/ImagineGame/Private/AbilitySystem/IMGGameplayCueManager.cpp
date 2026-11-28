@@ -32,10 +32,17 @@ namespace IMGGameplayCueManagerCvars
 		TEXT("Shows all assets that were loaded via IMGGameplayCueManager and are currently in memory."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(UIMGGameplayCueManager::DumpGameplayCues));
 
-	static EIMGEditorLoadMode LoadMode = EIMGEditorLoadMode::LoadUpfront;
+	static TAutoConsoleVariable<int32> LoadMode(
+		TEXT("IMG.GameplayCue.LoadMode"), 0,
+		TEXT("Startup cue policy: 0=upfront, 1=preload references in game, 2=preload references everywhere."),
+		ECVF_ReadOnly);
+
+	EIMGEditorLoadMode GetLoadMode()
+	{
+		return static_cast<EIMGEditorLoadMode>(FMath::Clamp(LoadMode.GetValueOnAnyThread(), 0, 2));
+	}
 }
 
-const bool bPreloadEvenInEditor = true;
 
 
 struct FGameplayCueTagThreadSynchronizeGraphTask : public FAsyncGraphTaskBase
@@ -69,8 +76,6 @@ void UIMGGameplayCueManager::LoadAlwaysLoadedCues()
 	{
 		UGameplayTagsManager& TagManager = UGameplayTagsManager::Get();
 	
-		//@TODO: Try to collect these by filtering GameplayCue. tags out of native gameplay tags?
-		TArray<FName> AdditionalAlwaysLoadedCueTags;
 
 		for (const FName& CueTagName : AdditionalAlwaysLoadedCueTags)
 		{
@@ -89,7 +94,7 @@ void UIMGGameplayCueManager::LoadAlwaysLoadedCues()
 
 bool UIMGGameplayCueManager::ShouldAsyncLoadRuntimeObjectLibraries() const
 {
-	switch (IMGGameplayCueManagerCvars::LoadMode)
+	switch (IMGGameplayCueManagerCvars::GetLoadMode())
 	{
 	case EIMGEditorLoadMode::LoadUpfront:
 		return true;
@@ -246,7 +251,7 @@ void UIMGGameplayCueManager::ProcessLoadedTags()
 
 void UIMGGameplayCueManager::ProcessTagToPreload(const FGameplayTag& Tag, UObject* OwningObject)
 {
-	switch (IMGGameplayCueManagerCvars::LoadMode)
+	switch (IMGGameplayCueManagerCvars::GetLoadMode())
 	{
 	case EIMGEditorLoadMode::LoadUpfront:
 		return;
@@ -352,7 +357,7 @@ void UIMGGameplayCueManager::UpdateDelayLoadDelegateListeners()
 	FCoreUObjectDelegates::GetPostGarbageCollect().RemoveAll(this);
 	FCoreUObjectDelegates::PostLoadMapWithWorld.RemoveAll(this);
 
-	switch (IMGGameplayCueManagerCvars::LoadMode)
+	switch (IMGGameplayCueManagerCvars::GetLoadMode())
 	{
 	case EIMGEditorLoadMode::LoadUpfront:
 		return;
@@ -379,9 +384,9 @@ bool UIMGGameplayCueManager::ShouldDelayLoadGameplayCues() const
 	return !IsRunningDedicatedServer() && bClientDelayLoadGameplayCues;
 }
 
-const FPrimaryAssetType UFortAssetManager_GameplayCueRefsType = TEXT("GameplayCueRefs");
-const FName UFortAssetManager_GameplayCueRefsName = TEXT("GameplayCueReferences");
-const FName UFortAssetManager_LoadStateClient = FName(TEXT("Client"));
+const FPrimaryAssetType IMGGameplayCueRefsType = TEXT("GameplayCueRefs");
+const FName IMGGameplayCueRefsName = TEXT("GameplayCueReferences");
+const FName IMGGameplayCueClientBundle = FName(TEXT("Client"));
 
 void UIMGGameplayCueManager::RefreshGameplayCuePrimaryAsset()
 {
@@ -393,9 +398,9 @@ void UIMGGameplayCueManager::RefreshGameplayCuePrimaryAsset()
 	}
 
 	FAssetBundleData BundleData;
-	BundleData.AddBundleAssetsTruncated(UFortAssetManager_LoadStateClient, CuePaths);
+	BundleData.AddBundleAssetsTruncated(IMGGameplayCueClientBundle, CuePaths);
 
-	FPrimaryAssetId PrimaryAssetId = FPrimaryAssetId(UFortAssetManager_GameplayCueRefsType, UFortAssetManager_GameplayCueRefsName);
+	FPrimaryAssetId PrimaryAssetId = FPrimaryAssetId(IMGGameplayCueRefsType, IMGGameplayCueRefsName);
 	UAssetManager::Get().AddDynamicAsset(PrimaryAssetId, FSoftObjectPath(), BundleData);
 }
 

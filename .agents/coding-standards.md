@@ -12,7 +12,7 @@
 - **私有状态分组与对称重置。** 复杂组件、GA、AnimNode 的私有成员必须按职责分块（如基础设施绑定、运行期快照、碰撞/Tick 依赖、阶段状态、预测/重放、重入守卫）。有独立生命周期的状态优先收口为带 `Reset()` 的私有子结构或会话对象，确保 `Begin` / `End` / `ReleaseBindings` / `OnPawnAvatarSet` 成对释放、不漏字段。
 - **单向依赖与最小暴露。** 跨子系统只读查询应在主责组件暴露窄接口（如 `MatchesActiveReplicatedMontage()`），禁止表现层（AnimNode、UI）反向依赖底层装配组件（如 `PawnExtension`、`ASC`）或每帧重复 `FindComponentByClass`。非公开实现类型不暴露到 `Public` 头文件（可用前向声明 + `TSharedPtr` + `.cpp` 默认析构）。
 - **控制流、常量与注释风格统一。**
-  - 用早返回（Early Return）压平嵌套；同文件保持一致的多行大括号排版，不在同一文件里混用大量单行压缩 `if (...) { a(); return; }`。
+  - 用早返回（Early Return）压平嵌套；同文件保持一致的多行大括号排版，不在同一文件里混用大量单行压缩 `if (...) { a(); return; }`。局部变量避免与成员同名；本工程 MSVC 将 C4458 遮蔽诊断作为错误。
   - 函数体内重复出现或有几何/策略含义的魔法数字统一提取到文件顶部匿名 `namespace` 具名 `constexpr`。
   - 注释只解释**为什么**（不变量、边界条件、引擎底层合同、不直观的时序与生命周期），不复述代码字面逻辑；Traversal 运行时与编辑器源码注释统一用英文，工程文档用中文。
 
@@ -22,7 +22,7 @@
 
 - **UHT 旧式枚举引用参数。** `UFUNCTION` 暴露引擎旧式 `enum`（如 `EMovementMode`）的输出引用参数时，必须声明为 `TEnumAsByte<EMovementMode>&`，不能直接写 `EMovementMode&`（UHT 生成 thunk 会直接触发 C2664）。
 - **反射 `FProperty*` 缓存防 Live Coding 悬空。** 通过 `FindFProperty` 读取引擎 protected 字段并做静态缓存时，必须用 `TWeakFieldPtr<const F*Property>`，禁止用裸 `static const F*Property*`，防止编辑器 Live Coding / Hot Reload 类重实例化后悬空。
-- **当前实验性开发阶段不保留旧兼容壳。** 重构或收敛接口时，直接替换旧签名、旧字段和旧路径，不保留废弃重载、过渡转发函数、兼容适配层或冗余别名。
+- **当前实验性开发阶段不保留旧兼容壳。** 重构或收敛接口时，直接替换旧签名、旧字段和旧路径，不保留废弃重载、过渡转发函数、兼容适配层或冗余别名。删除覆写实现时同步移除头文件声明，沿父类继承原行为，不添加空转发来掩盖链接错误。
 - **`USTRUCT` 头文件边界。** 同模块内拆分 `.h` 不改变 `/Script/<Module>.*` 反射身份；仅跨模块迁移或改名 `USTRUCT`/`UENUM` 时需同步清理对应资产引用（按当前阶段直接改彻底，不堆砌长期 Redirects）。
 - **非 `UPROPERTY` 缓存严禁跨帧持有 `UObject`。** 类似 `CanActivateAbility` → `ActivateAbility` 的同帧预筛缓存，必须同时校验 `GFrameCounter`、`TWeakObjectPtr<const AActor>` 及完整输入键（位置、旋转、方向、意图、来源），并在 `EndAbility` / `OnPawnAvatarSet` / `OnRemoveAbility` 立即清空，禁止跨帧复用或遗留裸对象引用。
 

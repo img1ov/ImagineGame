@@ -17,6 +17,7 @@ class UObject;
 
 class UGameSettingCollection;
 class UIMGLocalPlayer;
+class UGameSettingValueDiscreteDynamic_Enum;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogIMGGameSettingRegistry, Log, Log);
 
@@ -42,6 +43,7 @@ class UIMGGameSettingRegistry : public UGameSettingRegistry
 
 public:
 	UIMGGameSettingRegistry();
+	virtual void BeginDestroy() override;
 
 	static UIMGGameSettingRegistry* Get(UIMGLocalPlayer* InLocalPlayer);
 
@@ -52,6 +54,10 @@ protected:
 	virtual bool IsFinishedInitializing() const override;
 
 	UGameSettingCollection* InitializeVideoSettings(UIMGLocalPlayer* InLocalPlayer);
+	UGameSettingValueDiscreteDynamic_Enum* InitializeVideoDisplaySettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer);
+	void InitializeVideoGraphicsSettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer);
+	void InitializeVideoQualitySettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer);
+	void InitializeVideoAdvancedSettings(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer, UGameSettingValueDiscreteDynamic_Enum* WindowModeSetting);
 	void InitializeVideoSettings_FrameRates(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer);
 	void AddPerformanceStatPage(UGameSettingCollection* Screen, UIMGLocalPlayer* InLocalPlayer);
 

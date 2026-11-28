@@ -26,13 +26,8 @@ void FIMGTeamTrackingInfo::SetTeamInfo(AIMGTeamInfoBase* Info)
 		ensure((PublicInfo == nullptr) || (PublicInfo == NewPublicInfo));
 		PublicInfo = NewPublicInfo;
 
-		UIMGTeamDisplayAsset* OldDisplayAsset = DisplayAsset;
 		DisplayAsset = NewPublicInfo->GetTeamDisplayAsset();
 
-		if (OldDisplayAsset != DisplayAsset)
-		{
-			OnTeamDisplayAssetChanged.Broadcast(DisplayAsset);
-		}
 	}
 	else if (AIMGTeamPrivateInfo* NewPrivateInfo = Cast<AIMGTeamPrivateInfo>(Info))
 	{
@@ -50,6 +45,7 @@ void FIMGTeamTrackingInfo::RemoveTeamInfo(AIMGTeamInfoBase* Info)
 	if (PublicInfo == Info)
 	{
 		PublicInfo = nullptr;
+		DisplayAsset = nullptr;
 	}
 	else if (PrivateInfo == Info)
 	{
@@ -69,9 +65,12 @@ void UIMGTeamSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 
-	auto AddTeamCheats = [](UCheatManager* CheatManager)
+	auto AddTeamCheats = [this](UCheatManager* CheatManager)
 	{
-		CheatManager->AddCheatManagerExtension(NewObject<UIMGTeamCheats>(CheatManager));
+		if (CheatManager && CheatManager->GetWorld() == GetWorld() && !CheatManager->FindCheatManagerExtension<UIMGTeamCheats>())
+		{
+			CheatManager->AddCheatManagerExtension(NewObject<UIMGTeamCheats>(CheatManager));
+		}
 	};
 
 	CheatManagerRegistrationHandle = UCheatManager::RegisterForOnCheatManagerCreated(FOnCheatManagerCreated::FDelegate::CreateLambda(AddTeamCheats));
@@ -95,7 +94,14 @@ bool UIMGTeamSubsystem::RegisterTeamInfo(AIMGTeamInfoBase* TeamInfo)
 	if (ensure(TeamId != INDEX_NONE))
 	{
 		FIMGTeamTrackingInfo& Entry = TeamMap.FindOrAdd(TeamId);
+		const UIMGTeamDisplayAsset* Previous = Entry.DisplayAsset;
 		Entry.SetTeamInfo(TeamInfo);
+		const UIMGTeamDisplayAsset* Current = Entry.DisplayAsset;
+		if (Previous != Current)
+		{
+			const FOnIMGTeamDisplayAssetChangedDelegate Changed = GetTeamDisplayAssetChangedDelegate(TeamId);
+			Changed.Broadcast(Current);
+		}
 
 		return true;
 	}
@@ -118,7 +124,18 @@ bool UIMGTeamSubsystem::UnregisterTeamInfo(AIMGTeamInfoBase* TeamInfo)
 		// If it couldn't find the entry, this is probably a leftover actor from a previous world, ignore it
 		if (Entry)
 		{
+			const UIMGTeamDisplayAsset* Previous = Entry->DisplayAsset;
 			Entry->RemoveTeamInfo(TeamInfo);
+			const UIMGTeamDisplayAsset* Current = Entry->DisplayAsset;
+			if (!Entry->PublicInfo && !Entry->PrivateInfo)
+			{
+				TeamMap.Remove(TeamId);
+			}
+			if (Previous != Current)
+			{
+				const FOnIMGTeamDisplayAssetChangedDelegate Changed = GetTeamDisplayAssetChangedDelegate(TeamId);
+				Changed.Broadcast(Current);
+			}
 
 			return true;
 		}
@@ -217,8 +234,8 @@ const AIMGPlayerState* UIMGTeamSubsystem::FindPlayerStateFromActor(const AActor*
 
 EIMGTeamComparison UIMGTeamSubsystem::CompareTeams(const UObject* A, const UObject* B, int32& TeamIdA, int32& TeamIdB) const
 {
-	TeamIdA = FindTeamFromObject(Cast<const AActor>(A));
-	TeamIdB = FindTeamFromObject(Cast<const AActor>(B));
+	TeamIdA = FindTeamFromObject(A);
+	TeamIdB = FindTeamFromObject(B);
 
 	if ((TeamIdA == INDEX_NONE) || (TeamIdB == INDEX_NONE))
 	{
@@ -390,16 +407,15 @@ UIMGTeamDisplayAsset* UIMGTeamSubsystem::GetEffectiveTeamDisplayAsset(int32 Team
 void UIMGTeamSubsystem::NotifyTeamDisplayAssetModified(UIMGTeamDisplayAsset* /*ModifiedAsset*/)
 {
 	// Broadcasting to all observers when a display asset is edited right now, instead of only the edited one
-	for (const auto& KVP : TeamMap)
+	const auto Teams = TeamMap;
+	for (const auto& KVP : Teams)
 	{
-		const int32 TeamId = KVP.Key;
-		const FIMGTeamTrackingInfo& TrackingInfo = KVP.Value;
-
-		TrackingInfo.OnTeamDisplayAssetChanged.Broadcast(TrackingInfo.DisplayAsset);
+		const FOnIMGTeamDisplayAssetChangedDelegate Changed = GetTeamDisplayAssetChangedDelegate(KVP.Key);
+		Changed.Broadcast(KVP.Value.DisplayAsset);
 	}
 }
 
 FOnIMGTeamDisplayAssetChangedDelegate& UIMGTeamSubsystem::GetTeamDisplayAssetChangedDelegate(int32 TeamId)
 {
-	return TeamMap.FindOrAdd(TeamId).OnTeamDisplayAssetChanged;
+	return TeamDisplayAssetChangedDelegates.FindOrAdd(TeamId);
 }

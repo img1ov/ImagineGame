@@ -6,7 +6,7 @@
 #include "Components/WidgetSwitcher.h"
 #include "GameSettingValueScalar.h"
 #include "Settings/IMGSettingsLocal.h"
-#include "Widgets/Layout/SSafeZone.h"
+
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGBrightnessEditor)
 
@@ -17,7 +17,7 @@ struct FGeometry;
 namespace BrightnessEditor
 {
 	const float JoystickDeadZone = 0.2f;
-	const float SafeZoneChangeSpeed = 0.1f;
+	const float GammaChangeSpeed = 0.1f;
 }
 
 UIMGBrightnessEditor::UIMGBrightnessEditor(const FObjectInitializer& Initializer)
@@ -35,10 +35,12 @@ void UIMGBrightnessEditor::NativeOnInitialized()
 
 void UIMGBrightnessEditor::NativeOnActivated()
 {
+	InitialDisplayGamma = UIMGSettingsLocal::Get()->GetDisplayGamma();
+	bCommitted = false;
 	Super::NativeOnActivated();
 
-	SSafeZone::SetGlobalSafeZoneScale(UIMGSettingsLocal::Get()->GetSafeZone());
-
+	Button_Done->OnClicked().RemoveAll(this);
+	Button_Back->OnClicked().RemoveAll(this);
 	Button_Done->OnClicked().AddUObject(this, &ThisClass::HandleDoneClicked);
 
 	Button_Back->SetVisibility((bCanCancel)? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
@@ -50,6 +52,7 @@ void UIMGBrightnessEditor::NativeOnActivated()
 
 bool UIMGBrightnessEditor::ExecuteActionForSetting_Implementation(FGameplayTag ActionTag, UGameSetting* InSetting)
 {
+	ValueSetting.Reset();
 	TArray<UGameSetting*> ChildSettings = InSetting ? InSetting->GetChildSettings() : TArray<UGameSetting*>();
 	if (ChildSettings.Num() > 0 && ChildSettings[0])
 	{
@@ -63,8 +66,8 @@ FReply UIMGBrightnessEditor::NativeOnAnalogValueChanged(const FGeometry& InGeome
 {
 	if (InAnalogEvent.GetKey() == EKeys::Gamepad_LeftY && FMath::Abs(InAnalogEvent.GetAnalogValue()) >= BrightnessEditor::JoystickDeadZone)
 	{
-		const float SafeZoneMultiplier = FMath::Clamp(SSafeZone::GetGlobalSafeZoneScale().Get(1.0f) + InAnalogEvent.GetAnalogValue() * BrightnessEditor::SafeZoneChangeSpeed, 0.0f, 1.0f);
-		SSafeZone::SetGlobalSafeZoneScale(SafeZoneMultiplier >= 0 ? SafeZoneMultiplier : 0);
+		const float Gamma = FMath::Clamp(UIMGSettingsLocal::Get()->GetDisplayGamma() + InAnalogEvent.GetAnalogValue() * BrightnessEditor::GammaChangeSpeed, 1.7f, 2.7f);
+		UIMGSettingsLocal::Get()->SetDisplayGamma(Gamma);
 
 		return FReply::Handled();
 	}
@@ -73,8 +76,8 @@ FReply UIMGBrightnessEditor::NativeOnAnalogValueChanged(const FGeometry& InGeome
 
 FReply UIMGBrightnessEditor::NativeOnMouseWheel(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
 {
-	const float SafeZoneMultiplier = FMath::Clamp(SSafeZone::GetGlobalSafeZoneScale().Get(1.0f) + InMouseEvent.GetWheelDelta() * BrightnessEditor::SafeZoneChangeSpeed, 0.0f, 1.0f);
-	SSafeZone::SetGlobalSafeZoneScale(SafeZoneMultiplier >= 0 ? SafeZoneMultiplier : 0);
+	const float Gamma = FMath::Clamp(UIMGSettingsLocal::Get()->GetDisplayGamma() + InMouseEvent.GetWheelDelta() * BrightnessEditor::GammaChangeSpeed, 1.7f, 2.7f);
+	UIMGSettingsLocal::Get()->SetDisplayGamma(Gamma);
 
 	return FReply::Handled();
 }
@@ -88,21 +91,28 @@ void UIMGBrightnessEditor::HandleInputModeChanged(ECommonInputType InInputType)
 void UIMGBrightnessEditor::HandleBackClicked()
 {
 	DeactivateWidget();
-	SSafeZone::SetGlobalSafeZoneScale(UIMGSettingsLocal::Get()->GetSafeZone());
 }
 
 void UIMGBrightnessEditor::HandleDoneClicked()
 {
+	bCommitted = true;
 	if (ValueSetting.IsValid())
 	{
-		ValueSetting.Get()->SetValue(SSafeZone::GetGlobalSafeZoneScale().Get(1.0f));
-	}
-	else
-	{
-		UIMGSettingsLocal::Get()->SetSafeZone(SSafeZone::GetGlobalSafeZoneScale().Get(1.0f));
+		ValueSetting.Get()->SetValue(UIMGSettingsLocal::Get()->GetDisplayGamma());
 	}
 	OnSafeZoneSet.Broadcast();
 	DeactivateWidget();
+}
+
+void UIMGBrightnessEditor::NativeOnDeactivated()
+{
+	Button_Done->OnClicked().RemoveAll(this);
+	Button_Back->OnClicked().RemoveAll(this);
+	if (!bCommitted)
+	{
+		UIMGSettingsLocal::Get()->SetDisplayGamma(InitialDisplayGamma);
+	}
+	Super::NativeOnDeactivated();
 }
 
 #undef LOCTEXT_NAMESPACE

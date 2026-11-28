@@ -19,6 +19,13 @@ UIMGGameSettingRegistry::UIMGGameSettingRegistry()
 {
 }
 
+void UIMGGameSettingRegistry::BeginDestroy()
+{
+	FTSTicker::GetCoreTicker().RemoveTicker(DLCTickHandle);
+	DLCTickHandle.Reset();
+	Super::BeginDestroy();
+}
+
 UIMGGameSettingRegistry* UIMGGameSettingRegistry::Get(UIMGLocalPlayer* InLocalPlayer)
 {
 	UIMGGameSettingRegistry* Registry = FindObject<UIMGGameSettingRegistry>(InLocalPlayer, TEXT("IMGGameSettingRegistry"), EFindObjectFlags::ExactClass);

@@ -61,6 +61,7 @@ void UIMGAssetManager::DumpLoadedAssets()
 {
 	UE_LOG(LogIMG, Log, TEXT("========== Start Dumping Loaded Assets =========="));
 
+	FScopeLock ScopeLock(&Get().LoadedAssetsCritical);
 	for (const UObject* LoadedAsset : Get().LoadedAssets)
 	{
 		UE_LOG(LogIMG, Log, TEXT("  %s"), *GetNameSafe(LoadedAsset));
@@ -309,6 +310,7 @@ void UIMGAssetManager::DoAllStartupJobs()
 				TotalJobValue += StartupJob.JobWeight;
 			}
 
+			TotalJobValue = FMath::Max(TotalJobValue, UE_SMALL_NUMBER);
 			float AccumulatedJobValue = 0.0f;
 			for (FIMGAssetManagerStartupJob& StartupJob : StartupJobs)
 			{

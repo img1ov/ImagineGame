@@ -48,6 +48,8 @@ private:
 	void FlowStep_TryShowMainScreen(FControlFlowNodeRef SubFlow);
 
 	bool bShouldShowLoadingScreen = true;
+	bool bEndingPlay = false;
+	TSharedPtr<struct FStreamableHandle> PendingScreenLoad;
 
 	UPROPERTY(EditAnywhere, Category = UI)
 	TSoftClassPtr<UCommonActivatableWidget> PressStartScreenClass;

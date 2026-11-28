@@ -78,7 +78,12 @@ void UIMGJoystickWidget::HandleTouchDelta(const FGeometry& InGeometry, const FPo
 	const FVector2D& ScreenSpacePos = InGestureEvent.GetScreenSpacePosition();
 	
 	// The center of the geo locally is just half its size
-	FVector2D LocalStickCenter = InGeometry.GetAbsoluteSize() * 0.5f;
+	if (!FMath::IsFinite(StickRange) || StickRange <= KINDA_SMALL_NUMBER)
+	{
+		StickVector = FVector2D::ZeroVector;
+		return;
+	}
+	FVector2D LocalStickCenter = InGeometry.GetLocalSize() * 0.5f;
 
 	FVector2D ScreenSpaceStickCenter = InGeometry.LocalToAbsolute(LocalStickCenter);
 	// Get the offset from the origin

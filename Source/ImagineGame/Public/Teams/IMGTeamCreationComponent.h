@@ -30,9 +30,12 @@ public:
 
 	//~UActorComponent interface
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	//~End of UActorComponent interface
 
 private:
+	bool bEndingPlay = false;
+	TWeakObjectPtr<class AIMGGameMode> BoundGameMode;
 	void OnExperienceLoaded(const UIMGExperienceDefinition* Experience);
 
 protected:

@@ -1,4 +1,5 @@
 #include "GameModes/AsyncAction_ExperienceReady.h"
+#include "GameModes/IMGGameState.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -72,7 +73,8 @@ void UAsyncAction_ExperienceReady::Step2_ListenToExperienceLoading(AGameStateBas
 	{
 		return;
 	}
-	UIMGExperienceManagerComponent* ExperienceComponent = GameState ? GameState->FindComponentByClass<UIMGExperienceManagerComponent>() : nullptr;
+	const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+	UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 	if (!ExperienceComponent)
 	{
 		SetReadyToDestroy();

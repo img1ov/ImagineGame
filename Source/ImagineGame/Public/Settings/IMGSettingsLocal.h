@@ -392,6 +392,7 @@ public:
 
 private:
 	void LoadUserControlBusMix();
+	void ApplyControllerPlatform();
 
 	UPROPERTY(Config)
 	float OverallVolume = 1.0f;

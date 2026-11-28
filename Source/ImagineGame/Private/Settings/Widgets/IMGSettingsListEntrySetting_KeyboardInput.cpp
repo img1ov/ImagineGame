@@ -52,24 +52,28 @@ void UIMGSettingsListEntrySetting_KeyboardInput::HandleSecondaryKeyClicked()
 void UIMGSettingsListEntrySetting_KeyboardInput::HandlePrimaryKeySelected(FKey InKey, UGameSettingPressAnyKey* PressAnyKeyPanel)
 {
 	PressAnyKeyPanel->OnKeySelected.RemoveAll(this);
+	PressAnyKeyPanel->OnKeySelectionCanceled.RemoveAll(this);
 	ChangeBinding(0, InKey);
 }
 
 void UIMGSettingsListEntrySetting_KeyboardInput::HandleSecondaryKeySelected(FKey InKey, UGameSettingPressAnyKey* PressAnyKeyPanel)
 {
 	PressAnyKeyPanel->OnKeySelected.RemoveAll(this);
+	PressAnyKeyPanel->OnKeySelectionCanceled.RemoveAll(this);
 	ChangeBinding(1, InKey);
 }
 
 void UIMGSettingsListEntrySetting_KeyboardInput::HandlePrimaryDuplicateKeySelected(FKey InKey, UKeyAlreadyBoundWarning* DuplicateKeyPressAnyKeyPanel) const
 {
 	DuplicateKeyPressAnyKeyPanel->OnKeySelected.RemoveAll(this);
+	DuplicateKeyPressAnyKeyPanel->OnKeySelectionCanceled.RemoveAll(this);
 	KeyboardInputSetting->ChangeBinding(0, OriginalKeyToBind);
 }
 
 void UIMGSettingsListEntrySetting_KeyboardInput::HandleSecondaryDuplicateKeySelected(FKey InKey, UKeyAlreadyBoundWarning* DuplicateKeyPressAnyKeyPanel) const
 {
 	DuplicateKeyPressAnyKeyPanel->OnKeySelected.RemoveAll(this);
+	DuplicateKeyPressAnyKeyPanel->OnKeySelectionCanceled.RemoveAll(this);
 	KeyboardInputSetting->ChangeBinding(1, OriginalKeyToBind);
 }
 

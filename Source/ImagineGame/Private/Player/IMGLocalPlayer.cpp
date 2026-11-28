@@ -3,6 +3,7 @@
 #include "Player/IMGLocalPlayer.h"
 
 #include "AudioMixerBlueprintLibrary.h"
+#include "CommonInputSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Settings/IMGSettingsLocal.h"
@@ -20,11 +21,32 @@ UIMGLocalPlayer::UIMGLocalPlayer()
 void UIMGLocalPlayer::PostInitProperties()
 {
 	Super::PostInitProperties();
+	if (IsTemplate())
+	{
+		return;
+	}
 
 	if (UIMGSettingsLocal* LocalSettings = GetLocalSettings())
 	{
 		LocalSettings->OnAudioOutputDeviceChanged.AddUObject(this, &UIMGLocalPlayer::OnAudioOutputDeviceChanged);
 	}
+}
+
+void UIMGLocalPlayer::BeginDestroy()
+{
+	if (!IsTemplate())
+	{
+		if (UIMGSettingsLocal* Settings = GetLocalSettings())
+		{
+			Settings->OnAudioOutputDeviceChanged.RemoveAll(this);
+		}
+	}
+	if (IIMGTeamAgentInterface* TeamProvider = Cast<IIMGTeamAgentInterface>(LastBoundPC.Get()))
+	{
+		TeamProvider->GetTeamChangedDelegateChecked().RemoveAll(this);
+	}
+	LastBoundPC.Reset();
+	Super::BeginDestroy();
 }
 
 void UIMGLocalPlayer::SwitchController(class APlayerController* PC)
@@ -52,6 +74,10 @@ void UIMGLocalPlayer::InitOnlineSession()
 
 void UIMGLocalPlayer::OnPlayerControllerChanged(APlayerController* NewController)
 {
+	if (UCommonInputSubsystem* Input = UCommonInputSubsystem::Get(this))
+	{
+		Input->SetGamepadInputType(GetLocalSettings()->GetControllerPlatform());
+	}
 	// Stop listening for changes from the old controller
 	FGenericTeamId OldTeamID = FGenericTeamId::NoTeam;
 	if (IIMGTeamAgentInterface* ControllerAsTeamProvider = Cast<IIMGTeamAgentInterface>(LastBoundPC.Get()))
@@ -60,6 +86,7 @@ void UIMGLocalPlayer::OnPlayerControllerChanged(APlayerController* NewController
 		ControllerAsTeamProvider->GetTeamChangedDelegateChecked().RemoveAll(this);
 	}
 
+	LastBoundPC = NewController;
 	// Grab the current team ID and listen for future changes
 	FGenericTeamId NewTeamID = FGenericTeamId::NoTeam;
 	if (IIMGTeamAgentInterface* ControllerAsTeamProvider = Cast<IIMGTeamAgentInterface>(NewController))

@@ -32,7 +32,7 @@ void UIMGContextEffectsLibrary::GetEffects(const FGameplayTag Effect, const FGam
 void UIMGContextEffectsLibrary::LoadEffects()
 {
 	// Load Effects into Library if not currently loading
-	if (EffectsLoadState != EContextEffectsLibraryLoadState::Loading)
+	if (EffectsLoadState == EContextEffectsLibraryLoadState::Unloaded)
 	{
 		// Set load state to loading
 		EffectsLoadState = EContextEffectsLibraryLoadState::Loading;

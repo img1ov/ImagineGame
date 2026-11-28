@@ -1,6 +1,7 @@
 
 
 #include "Teams/IMGTeamCreationComponent.h"
+#include "GameModes/IMGGameState.h"
 #include "GameModes/IMGExperienceManagerComponent.h"
 #include "Teams/IMGTeamPublicInfo.h"
 #include "Teams/IMGTeamPrivateInfo.h"
@@ -34,19 +35,41 @@ EDataValidationResult UIMGTeamCreationComponent::IsDataValid(FDataValidationCont
 
 void UIMGTeamCreationComponent::BeginPlay()
 {
+	bEndingPlay = false;
 	Super::BeginPlay();
 
 	// Listen for the experience load to complete
 	AGameStateBase* GameState = GetGameStateChecked<AGameStateBase>();
-	UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+	const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+	UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 	check(ExperienceComponent);
 	ExperienceComponent->CallOrRegister_OnExperienceLoaded_HighPriority(FOnIMGExperienceLoaded::FDelegate::CreateUObject(this, &ThisClass::OnExperienceLoaded));
+}
+
+void UIMGTeamCreationComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	bEndingPlay = true;
+	if (AIMGGameState* State = GetGameState<AIMGGameState>())
+	{
+		if (UIMGExperienceManagerComponent* Experience = State->GetExperienceManagerComponent())
+		{
+			Experience->RemoveExperienceLoadDelegates(this);
+		}
+	}
+#if WITH_SERVER_CODE
+	if (AIMGGameMode* GameMode = BoundGameMode.Get())
+	{
+		GameMode->OnGameModePlayerInitialized.RemoveAll(this);
+	}
+#endif
+	BoundGameMode.Reset();
+	Super::EndPlay(EndPlayReason);
 }
 
 void UIMGTeamCreationComponent::OnExperienceLoaded(const UIMGExperienceDefinition* Experience)
 {
 #if WITH_SERVER_CODE
-	if (HasAuthority())
+	if (HasAuthority() && !bEndingPlay)
 	{
 		ServerCreateTeams();
 		ServerAssignPlayersToTeams();
@@ -79,8 +102,13 @@ void UIMGTeamCreationComponent::ServerAssignPlayersToTeams()
 
 	// Listen for new players logging in
 	AIMGGameMode* GameMode = Cast<AIMGGameMode>(GameState->AuthorityGameMode);
-	check(GameMode);
+	if (!GameMode)
+	{
+		return;
+	}
+	BoundGameMode = GameMode;
 
+	GameMode->OnGameModePlayerInitialized.RemoveAll(this);
 	GameMode->OnGameModePlayerInitialized.AddUObject(this, &ThisClass::OnPlayerInitialized);
 }
 
@@ -99,8 +127,10 @@ void UIMGTeamCreationComponent::ServerChooseTeamForPlayer(AIMGPlayerState* PS)
 
 void UIMGTeamCreationComponent::OnPlayerInitialized(AGameModeBase* GameMode, AController* NewPlayer)
 {
-	check(NewPlayer);
-	check(NewPlayer->PlayerState);
+	if (bEndingPlay || !IsValid(NewPlayer) || !IsValid(NewPlayer->PlayerState))
+	{
+		return;
+	}
 	if (AIMGPlayerState* IMGPS = Cast<AIMGPlayerState>(NewPlayer->PlayerState))
 	{
 		ServerChooseTeamForPlayer(IMGPS);
@@ -120,12 +150,19 @@ void UIMGTeamCreationComponent::ServerCreateTeam(int32 TeamId, UIMGTeamDisplayAs
 	SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
 	AIMGTeamPublicInfo* NewTeamPublicInfo = World->SpawnActor<AIMGTeamPublicInfo>(PublicTeamInfoClass, SpawnInfo);
-	checkf(NewTeamPublicInfo != nullptr, TEXT("Failed to create public team actor from class %s"), *GetPathNameSafe(*PublicTeamInfoClass));
+	if (!NewTeamPublicInfo)
+	{
+		return;
+	}
 	NewTeamPublicInfo->SetTeamId(TeamId);
 	NewTeamPublicInfo->SetTeamDisplayAsset(DisplayAsset);
 
 	AIMGTeamPrivateInfo* NewTeamPrivateInfo = World->SpawnActor<AIMGTeamPrivateInfo>(PrivateTeamInfoClass, SpawnInfo);
-	checkf(NewTeamPrivateInfo != nullptr, TEXT("Failed to create private team actor from class %s"), *GetPathNameSafe(*PrivateTeamInfoClass));
+	if (!NewTeamPrivateInfo)
+	{
+		NewTeamPublicInfo->Destroy();
+		return;
+	}
 	NewTeamPrivateInfo->SetTeamId(TeamId);
 }
 
@@ -152,8 +189,10 @@ int32 UIMGTeamCreationComponent::GetLeastPopulatedTeamID() const
 
 				if ((PlayerTeamID != INDEX_NONE) && !IMGPS->IsInactive())	// do not count unassigned or disconnected players
 				{
-					check(TeamMemberCounts.Contains(PlayerTeamID))
-					TeamMemberCounts[PlayerTeamID] += 1;
+					if (uint32* Count = TeamMemberCounts.Find(PlayerTeamID))
+					{
+					++*Count;
+					}
 				}
 			}
 		}

@@ -4,6 +4,7 @@
 #include "InputModifiers.h"
 
 #include "UObject/UnrealType.h"
+#include "UObject/WeakFieldPtr.h"
 #include "IMGInputModifiers.generated.h"
 
 struct FInputActionValue;
@@ -47,7 +48,9 @@ protected:
 	virtual FInputActionValue ModifyRaw_Implementation(const UEnhancedPlayerInput* PlayerInput, FInputActionValue CurrentValue, float DeltaTime) override;
 
 	/** FProperty Cache that will be populated with any found FProperty's on the settings class so that we don't need to look them up each frame */
-	TArray<const FProperty*> PropertyCache;
+	TWeakFieldPtr<const FDoubleProperty> XAxisProperty;
+	TWeakFieldPtr<const FDoubleProperty> YAxisProperty;
+	TWeakFieldPtr<const FDoubleProperty> ZAxisProperty;
 };
 
 /** Represents which stick that this deadzone is for, either the move or the look stick */

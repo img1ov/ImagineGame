@@ -127,7 +127,8 @@ public:
 	UE_API void AddAbilityToActivationGroup(EIMGAbilityActivationGroup Group, UIMGGameplayAbility* IMGAbility);
 	UE_API void RemoveAbilityFromActivationGroup(EIMGAbilityActivationGroup Group, UIMGGameplayAbility* IMGAbility);
 	UE_API void CancelActivationGroupAbilities(EIMGAbilityActivationGroup Group, UIMGGameplayAbility* IgnoreIMGAbility, bool bReplicateCancelAbility);
-	UE_API void AddDynamicTagGameplayEffect(const FGameplayTag& Tag);
+	// Sources retain the returned handle and use RemoveActiveGameplayEffect to release only their grant.
+	UE_API FActiveGameplayEffectHandle AddDynamicTagGameplayEffect(const FGameplayTag& Tag);
 	/** Removes every matching cheat effect; gameplay sources must retain and remove their own effect handles. */
 	UE_API void RemoveDynamicTagGameplayEffect(const FGameplayTag& Tag);
 	UE_API void GetAbilityTargetData(const FGameplayAbilitySpecHandle AbilityHandle, FGameplayAbilityActivationInfo ActivationInfo, FGameplayAbilityTargetDataHandle& OutTargetDataHandle);

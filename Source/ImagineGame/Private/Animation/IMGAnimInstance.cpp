@@ -65,6 +65,6 @@ void UIMGAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		return;
 	}
 
-	UIMGCharacterMovementComponent* CharacterMovement = CastChecked<UIMGCharacterMovementComponent>(Character->GetCharacterMovement());
-	GroundDistance = CharacterMovement->GetGroundInfo().GroundDistance;
+	UIMGCharacterMovementComponent* CharacterMovement = Cast<UIMGCharacterMovementComponent>(Character->GetCharacterMovement());
+	GroundDistance = CharacterMovement ? CharacterMovement->GetGroundInfo().GroundDistance : 0.f;
 }

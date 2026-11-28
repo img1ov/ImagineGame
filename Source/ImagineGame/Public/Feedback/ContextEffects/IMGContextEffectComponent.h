@@ -62,6 +62,7 @@ public:
 	void UpdateLibraries(TSet<TSoftObjectPtr<UIMGContextEffectsLibrary>> NewContextEffectsLibraries);
 
 private:
+	bool bEndingPlay = false;
 	UPROPERTY(Transient)
 	FGameplayTagContainer CurrentContexts;
 

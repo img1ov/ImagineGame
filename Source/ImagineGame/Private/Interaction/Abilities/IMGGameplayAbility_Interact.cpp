@@ -36,8 +36,37 @@ void UIMGGameplayAbility_Interact::ActivateAbility(const FGameplayAbilitySpecHan
 	}
 }
 
+void UIMGGameplayAbility_Interact::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+	const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled)
+{
+	if (!IsEndAbilityValid(Handle, ActorInfo))
+	{
+		return;
+	}
+	if (ScopeLockCount > 0)
+	{
+		WaitingToExecute.Add(FPostLockDelegate::CreateUObject(this, &ThisClass::EndAbility, Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled));
+		return;
+	}
+	const auto PreviousIndicators = MoveTemp(Indicators);
+	Indicators.Reset();
+	CurrentOptions.Reset();
+	for (UIndicatorDescriptor* Indicator : PreviousIndicators)
+	{
+		if (IsValid(Indicator))
+		{
+			Indicator->UnregisterIndicator();
+		}
+	}
+	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
+}
+
 void UIMGGameplayAbility_Interact::UpdateInteractions(const TArray<FInteractionOption>& InteractiveOptions)
 {
+	if (!IsActive())
+	{
+		return;
+	}
 	if (AIMGPlayerController* PC = GetIMGPlayerControllerFromActorInfo())
 	{
 		if (UIMGIndicatorManagerComponent* IndicatorManager = UIMGIndicatorManagerComponent::GetComponent(PC))
@@ -52,6 +81,10 @@ void UIMGGameplayAbility_Interact::UpdateInteractions(const TArray<FInteractionO
 			{
 				AActor* InteractableTargetActor = UInteractionStatics::GetActorFromInteractableTarget(InteractionOption.InteractableTarget);
 
+				if (!IsValid(InteractableTargetActor) || !InteractableTargetActor->GetRootComponent())
+				{
+					continue;
+				}
 				TSoftClassPtr<UUserWidget> InteractionWidgetClass = 
 					InteractionOption.InteractionWidgetClass.IsNull() ? DefaultInteractionWidgetClass : InteractionOption.InteractionWidgetClass;
 
@@ -83,7 +116,11 @@ void UIMGGameplayAbility_Interact::TriggerInteraction()
 	UAbilitySystemComponent* AbilitySystem = GetAbilitySystemComponentFromActorInfo();
 	if (AbilitySystem)
 	{
-		const FInteractionOption& InteractionOption = CurrentOptions[0];
+		const FInteractionOption InteractionOption = CurrentOptions[0];
+		if (!InteractionOption.InteractableTarget || !IsValid(InteractionOption.TargetAbilitySystem))
+		{
+			return;
+		}
 
 		AActor* Instigator = GetAvatarActorFromActorInfo();
 		AActor* InteractableTargetActor = UInteractionStatics::GetActorFromInteractableTarget(InteractionOption.InteractableTarget);
@@ -104,6 +141,10 @@ void UIMGGameplayAbility_Interact::TriggerInteraction()
 		// source InteractableTarget actor as the owner actor.
 		AActor* TargetActor = const_cast<AActor*>(ToRawPtr(Payload.Target));
 
+		if (!IsActive() || !IsValid(TargetActor) || !IsValid(InteractableTargetActor) || !IsValid(InteractionOption.TargetAbilitySystem))
+		{
+			return;
+		}
 		// The actor info needed for the interaction.
 		FGameplayAbilityActorInfo ActorInfo;
 		ActorInfo.InitFromActor(InteractableTargetActor, TargetActor, InteractionOption.TargetAbilitySystem);

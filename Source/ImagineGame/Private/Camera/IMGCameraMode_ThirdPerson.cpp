@@ -1,5 +1,6 @@
 
 #include "Camera/IMGCameraMode_ThirdPerson.h"
+#include "Misc/ScopeExit.h"
 #include "Animation/AnimInstance.h"
 #include "Camera/IMGCameraComponent.h"
 #include "Camera/IMGCameraMode.h"
@@ -83,8 +84,11 @@ void UIMGCameraMode_ThirdPerson::UpdateView(float DeltaTime)
 	const FRotator PreviousControlRotation = View.ControlRotation;
 
 	const FVector DesiredPivotLocation = UpdateViewpoint(GetPivotLocation(), DeltaTime);
+	const ACharacter* Character = Cast<ACharacter>(ViewTarget.Get());
+	const UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+	const FVector UpAxis = Movement ? -Movement->GetGravityDirection() : FVector::UpVector;
 	const FVector PivotLocation = UpdateCameraLag(DesiredPivotLocation, DeltaTime)
-		+ FVector::UpVector * UpdatePelvisOffset(DeltaTime);
+		+ UpAxis * UpdatePelvisOffset(DeltaTime);
 	FRotator PivotRotation = GetPivotRotation();
 
 	PivotRotation.Pitch = FMath::ClampAngle(PivotRotation.Pitch, ViewPitchMin, ViewPitchMax);
@@ -356,6 +360,18 @@ void UIMGCameraMode_ThirdPerson::DrawDebug(UCanvas* Canvas) const
 
 void UIMGCameraMode_ThirdPerson::BuildCollisionRequest(const FVector& PivotLocation, const FRotator& PreviousControlRotation)
 {
+	if (bBuildingCollisionRequest)
+	{
+		return;
+	}
+	TGuardValue<bool> BuildingRequest(bBuildingCollisionRequest, true);
+	ON_SCOPE_EXIT
+	{
+		CollisionIgnoredScratch.Reset();
+		CollisionOcclusionScratch.Reset();
+		CollisionPushBeyondScratch.Reset();
+		CollisionAttachedScratch.Reset();
+	};
 	AActor* TargetActor = GetTargetActor();
 	if (!bPreventPenetration || !IsValid(TargetActor)) { return; }
 
@@ -402,6 +418,9 @@ void UIMGCameraMode_ThirdPerson::BuildCollisionRequest(const FVector& PivotLocat
 		Input.Fallback = AxisPoint + (Input.Fallback - AxisPoint).GetClampedToMaxSize(SafeRadius);
 	}
 
+	TArray<const AActor*>& Ignored = CollisionIgnoredScratch;
+	TArray<const UPrimitiveComponent*>& OcclusionComponents = CollisionOcclusionScratch;
+	TArray<const AActor*>& PushBeyond = CollisionPushBeyondScratch;
 	const TWeakObjectPtr<AActor> AssistActors[] = { Controller, TargetActor, Anchor };
 	for (const TWeakObjectPtr<AActor>& WeakActor : AssistActors)
 	{
@@ -411,25 +430,25 @@ void UIMGCameraMode_ThirdPerson::BuildCollisionRequest(const FVector& PivotLocat
 		Input.IgnoredActors.AddUnique(Actor);
 		if (const IIMGCameraAssistInterface* Assist = Cast<IIMGCameraAssistInterface>(Actor))
 		{
-			TArray<const AActor*> Ignored;
+			Ignored.Reset();
 			Assist->GetIgnoredActorsForCameraPentration(Ignored);
 			for (const AActor* Other : Ignored) { if (IsValid(Other)) { Input.IgnoredActors.AddUnique(Other); } }
 			if (!IsValid(Actor)) { continue; }
-			TArray<const UPrimitiveComponent*> OcclusionComponents;
+			OcclusionComponents.Reset();
 			Assist->GetIgnoredComponentsForCameraOcclusion(OcclusionComponents);
 			for (const UPrimitiveComponent* Component : OcclusionComponents)
 			{
 				if (IsValid(Component)) { Input.IgnoredOcclusionComponents.AddUnique(Component); }
 			}
 			if (!IsValid(Actor)) { continue; }
-			TArray<const AActor*> PushBeyond;
+			PushBeyond.Reset();
 			Assist->GetActorsToPushCameraBeyond(PushBeyond);
 			for (const AActor* Other : PushBeyond) { if (IsValid(Other)) { Input.PushBeyondActors.AddUnique(Other); } }
 		}
 	}
 	if (bIgnoreTargetAttachments && IsValid(TargetActor) && IsValid(Anchor))
 	{
-		TArray<AActor*> Attached;
+		TArray<AActor*>& Attached = CollisionAttachedScratch;
 		TargetActor->GetAttachedActors(Attached, true, true);
 		if (Anchor != TargetActor) { Anchor->GetAttachedActors(Attached, false, true); }
 		for (const AActor* Actor : Attached) { if (IsValid(Actor)) { Input.IgnoredActors.AddUnique(Actor); } }

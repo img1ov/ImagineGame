@@ -25,7 +25,7 @@ protected:
 		const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) override;
 	virtual void ApplyCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
 		const FGameplayAbilityActivationInfo ActivationInfo) const override;
-	bool ValidateTargetData(FGameplayAbilityTargetDataHandle& TargetData) const;
+	bool ValidateTargetData(FGameplayAbilityTargetDataHandle& TargetData, TArray<uint8>& ReplacedHits) const;
 	void HandleTargetData(const FGameplayAbilityTargetDataHandle& TargetData);
 	void OnTargetDataReady(const FGameplayAbilityTargetDataHandle& TargetData, FGameplayTag ApplicationTag);
 	void StartTargeting();
@@ -66,4 +66,6 @@ private:
 	FTimerHandle FireTimerHandle;
 	FDelegateHandle TargetDataDelegateHandle;
 	double LastShotTime = -1.0e10;
+	uint32 ShotGeneration = 0;
+	bool bTargetDataHandled = false;
 };

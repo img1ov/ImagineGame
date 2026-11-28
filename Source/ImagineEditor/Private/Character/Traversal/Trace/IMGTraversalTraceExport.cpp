@@ -47,6 +47,27 @@ TSharedPtr<FJsonObject> RecordObject(const UStruct* Type, const void* Record)
 	auto Object = MakeShared<FJsonObject>();
 	if (FJsonObjectConverter::UStructToJsonObject(Type, Record, Object, 0, 0, &Export))
 	{
+		if (Type == FIMGTraversalDebugShape::StaticStruct())
+		{
+			const auto& Shape = *static_cast<const FIMGTraversalDebugShape*>(Record);
+			Object->RemoveField(TEXT("color"));
+			Object->RemoveField(TEXT("thickness"));
+			if (Shape.Primitive == EIMGTraversalDebugPrimitive::Point ||
+				Shape.Primitive == EIMGTraversalDebugPrimitive::Line ||
+				Shape.Primitive == EIMGTraversalDebugPrimitive::Arrow)
+			{
+				Object->RemoveField(TEXT("size"));
+			}
+		}
+		for (auto It = Object->Values.CreateIterator(); It; ++It)
+		{
+			const TSharedPtr<FJsonValue>& Value = It.Value();
+			if (Value && ((Value->Type == EJson::String && Value->AsString().IsEmpty()) ||
+				(Value->Type == EJson::Array && Value->AsArray().IsEmpty())))
+			{
+				It.RemoveCurrent();
+			}
+		}
 		return Object;
 	}
 	return nullptr;
@@ -69,7 +90,7 @@ TSharedRef<FJsonObject> Metadata()
 	auto Object = MakeShared<FJsonObject>();
 	Object->SetStringField(TEXT("type"), TEXT("metadata"));
 	Object->SetStringField(TEXT("schema"), TEXT("ImagineGame.Traversal.DebugExport"));
-	Object->SetNumberField(TEXT("version"), 2);
+	Object->SetNumberField(TEXT("version"), 3);
 	Object->SetStringField(TEXT("math_encoding"), TEXT("expanded reflected numeric fields"));
 	Object->SetStringField(
 	    TEXT("trace_events"), TEXT("IMGTraversal/FrameV2, IMGTraversal/FrameV3, IMGTraversal/FrameV4"));
@@ -84,7 +105,7 @@ TSharedRef<FJsonObject> Metadata()
 	Object->SetStringField(
 	    TEXT("net_mode_values"), TEXT("0=Standalone, 1=Dedicated Server, 2=Listen Server, 3=Client"));
 	Object->SetStringField(
-	    TEXT("scope"), TEXT("All recorded fields for one actor; display filters do not apply."));
+	    TEXT("scope"), TEXT("Agent analysis projection for one actor; display filters do not apply. Rendering color, line thickness and point size are omitted; sphere radius and capsule dimensions remain in size/radius. Omitted strings/arrays are empty, not dropped samples."));
 	return Object;
 }
 } // namespace

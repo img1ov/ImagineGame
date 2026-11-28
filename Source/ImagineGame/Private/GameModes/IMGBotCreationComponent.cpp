@@ -1,6 +1,7 @@
 
 
 #include "GameModes/IMGBotCreationComponent.h"
+#include "GameModes/IMGGameState.h"
 #include "GameModes/IMGGameMode.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerState.h"
@@ -24,7 +25,8 @@ void UIMGBotCreationComponent::BeginPlay()
 
 	// Listen for the experience load to complete
 	AGameStateBase* GameState = GetGameStateChecked<AGameStateBase>();
-	UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+	const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+	UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 	check(ExperienceComponent);
 	ExperienceComponent->CallOrRegister_OnExperienceLoaded_LowPriority(FOnIMGExperienceLoaded::FDelegate::CreateUObject(this, &ThisClass::OnExperienceLoaded));
 }

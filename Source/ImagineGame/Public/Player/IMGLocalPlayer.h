@@ -34,6 +34,7 @@ public:
 
 	//~UObject interface
 	UE_API virtual void PostInitProperties() override;
+	UE_API virtual void BeginDestroy() override;
 	//~End of UObject interface
 
 	//~UPlayer interface

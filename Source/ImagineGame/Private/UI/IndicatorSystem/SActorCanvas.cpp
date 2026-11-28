@@ -121,7 +121,7 @@ public:
 	}
 
 private:
-	float Rotation;
+	float Rotation = 0.f;
 	
 	const FSlateBrush* Arrow;
 };
@@ -194,7 +194,7 @@ EActiveTimerReturnType SActorCanvas::UpdateCanvas(double InCurrentTime, float In
 		const FGeometry PaintGeometry = OptionalPaintGeometry.GetValue();
 
 		FSceneViewProjectionData ProjectionData;
-		if (LocalPlayer->GetProjectionData(LocalPlayer->ViewportClient->Viewport, /*out*/ ProjectionData))
+		if (LocalPlayer->ViewportClient && LocalPlayer->ViewportClient->Viewport && LocalPlayer->GetProjectionData(LocalPlayer->ViewportClient->Viewport, /*out*/ ProjectionData))
 		{
 			SetShowAnyIndicators(true);
 
@@ -210,7 +210,8 @@ EActiveTimerReturnType SActorCanvas::UpdateCanvas(double InCurrentTime, float In
 				{
 					IndicatorsChanged = true;
 
-					RemoveIndicatorForEntry(Indicator);
+					Indicator->UnregisterIndicator();
+					if (AllIndicators.Contains(Indicator)) { OnIndicatorRemoved(Indicator); }
 					// Decrement the current index to account for the removal 
 					--ChildIndex;
 					continue;
@@ -255,7 +256,7 @@ EActiveTimerReturnType SActorCanvas::UpdateCanvas(double InCurrentTime, float In
 				{
 					// Only dirty the screen position if we can actually show this indicator.
 					CurChild.SetScreenPosition(FVector2D(ScreenPositionWithDepth));
-					CurChild.SetDepth(ScreenPositionWithDepth.X);
+					CurChild.SetDepth(ScreenPositionWithDepth.Z);
 				}
 
 				CurChild.SetPriority(Indicator->GetPriority());
@@ -315,21 +316,24 @@ void SActorCanvas::OnArrangeChildren(const FGeometry& AllottedGeometry, FArrange
 	//Make sure we have a player. If we don't, we can't project anything
 	if (bShowAnyIndicators)
 	{
-		const FVector2D ArrowWidgetSize = ActorCanvasArrowBrush->GetImageSize();
+		const FVector2D ArrowWidgetSize = ActorCanvasArrowBrush ? ActorCanvasArrowBrush->GetImageSize() : FVector2D::ZeroVector;
 		const FIntPoint FixedPadding = FIntPoint(10.0f, 10.0f) + FIntPoint(ArrowWidgetSize.X, ArrowWidgetSize.Y);
 		const FVector Center = FVector(AllottedGeometry.Size * 0.5f, 0.0f);
 
 		// Sort the children
-		TArray<const SActorCanvas::FSlot*> SortedSlots;
+		SortedSlots.Reset(CanvasChildren.Num());
 		for (int32 ChildIndex = 0; ChildIndex < CanvasChildren.Num(); ++ChildIndex)
 		{
 			SortedSlots.Add(&CanvasChildren[ChildIndex]);
 		}
 
-		SortedSlots.StableSort([](const SActorCanvas::FSlot& A, const SActorCanvas::FSlot& B)
+		if (SortedSlots.Num() > 1)
 		{
-			return A.GetPriority() == B.GetPriority() ? A.GetDepth() > B.GetDepth() : A.GetPriority() < B.GetPriority();
-		});
+			SortedSlots.StableSort([](const SActorCanvas::FSlot& A, const SActorCanvas::FSlot& B)
+			{
+				return A.GetPriority() == B.GetPriority() ? A.GetDepth() > B.GetDepth() : A.GetPriority() < B.GetPriority();
+			});
+		}
 
 		// Go through all the sorted children
 		for (int32 ChildIndex = 0; ChildIndex < SortedSlots.Num(); ++ChildIndex)
@@ -366,6 +370,10 @@ void SActorCanvas::OnArrangeChildren(const FGeometry& AllottedGeometry, FArrange
 				// Determine the size of inner screen rect to clamp within
 				const FIntPoint RectMin = FIntPoint(SlotPaddingMin.X, SlotPaddingMin.Y) + FixedPadding;
 				const FIntPoint RectMax = FIntPoint(AllottedGeometry.Size.X - SlotPaddingMax.X, AllottedGeometry.Size.Y - SlotPaddingMax.Y) - FixedPadding;
+				if (RectMax.X <= RectMin.X || RectMax.Y <= RectMin.Y)
+				{
+					continue;
+				}
 				const FIntRect ClampRect(RectMin, RectMax);
 
 				// Make sure the screen position is within the clamp rect
@@ -391,8 +399,8 @@ void SActorCanvas::OnArrangeChildren(const FGeometry& AllottedGeometry, FArrange
 				}
 				else if (!bInFrontOfCamera)
 				{
-					const float ScreenXNorm = ScreenPosition.X / (RectMax.X - RectMin.X);
-					const float ScreenYNorm = ScreenPosition.Y / (RectMax.Y - RectMin.Y);
+					const float ScreenXNorm = (ScreenPosition.X - RectMin.X) / (RectMax.X - RectMin.X);
+					const float ScreenYNorm = (ScreenPosition.Y - RectMin.Y) / (RectMax.Y - RectMin.Y);
 					//we need to pin this thing to the side of the screen
 					if (ScreenXNorm < ScreenYNorm)
 					{
@@ -539,6 +547,7 @@ FString SActorCanvas::GetReferencerName() const
 void SActorCanvas::AddReferencedObjects( FReferenceCollector& Collector )
 {
 	Collector.AddReferencedObjects(AllIndicators);
+	IndicatorPool.AddReferencedObjects(Collector);
 }
 
 void SActorCanvas::OnIndicatorAdded(UIndicatorDescriptor* Indicator)

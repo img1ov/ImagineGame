@@ -6,6 +6,7 @@
 #include "IMGWeaponStateComponent.generated.h"
 
 class UObject;
+class APawn;
 struct FFrame;
 struct FGameplayAbilityTargetDataHandle;
 struct FGameplayEffectContextHandle;
@@ -19,19 +20,21 @@ struct FIMGScreenSpaceHitLocation
 	FVector2D Location;	
 	FGameplayTag HitZone;
 	bool bShowAsSuccess = false;
+	int32 TargetDataIndex = INDEX_NONE;
 };
 
 struct FIMGServerSideHitMarkerBatch
 {
 	FIMGServerSideHitMarkerBatch() { }
 
-	FIMGServerSideHitMarkerBatch(uint8 InUniqueId) :
+	FIMGServerSideHitMarkerBatch(int32 InUniqueId) :
 		UniqueId(InUniqueId)
 	{ }
 
 	TArray<FIMGScreenSpaceHitLocation> Markers;
 
-	uint8 UniqueId = 0;
+	int32 UniqueId = 0;
+	double CreatedTime = 0.0;
 };
 
 // Tracks weapon state and recent confirmed hit markers to display on screen
@@ -47,26 +50,23 @@ public:
 	virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	UFUNCTION(Client, Reliable)
-	void ClientConfirmTargetData(uint16 UniqueId, bool bSuccess, const TArray<uint8>& HitReplaces);
+	void ClientConfirmTargetData(int32 UniqueId, bool bSuccess, const TArray<uint8>& HitReplaces);
 
-	void AddUnconfirmedServerSideHitMarkers(const FGameplayAbilityTargetDataHandle& InTargetData, const TArray<FHitResult>& FoundHits);
+	void AddUnconfirmedServerSideHitMarkers(int32 BatchId, const TArray<FHitResult>& FoundHits);
 
 	/** Updates this player's last damage instigated time */
 	void UpdateDamageInstigatedTime(const FGameplayEffectContextHandle& EffectContext);
 
 	/** Gets the array of most recent locations this player instigated damage, in screen-space */
-	void GetLastWeaponDamageScreenLocations(TArray<FIMGScreenSpaceHitLocation>& WeaponDamageScreenLocations)
+	const TArray<FIMGScreenSpaceHitLocation>& GetLastWeaponDamageScreenLocations() const
 	{
-		WeaponDamageScreenLocations = LastWeaponDamageScreenLocations;
+		return LastWeaponDamageScreenLocations;
 	}
 
 	/** Returns the elapsed time since the last (outgoing) damage hit notification occurred */
 	double GetTimeSinceLastHitNotification() const;
 
-	int32 GetUnconfirmedServerSideHitMarkerCount() const
-	{
-		return UnconfirmedServerSideHitMarkers.Num();
-	}
+	int32 AllocateHitMarkerBatchId();
 
 protected:
 	// This is called to filter hit results to determine whether they should be considered as a successful hit or not
@@ -79,12 +79,16 @@ protected:
 	void ActuallyUpdateDamageInstigatedTime();
 
 private:
+	void RefreshPawn();
 	/** Last time this controller instigated weapon damage */
-	double LastWeaponDamageInstigatedTime = 0.0;
+	double LastWeaponDamageInstigatedTime = -1.0e10;
 
 	/** Screen-space locations of our most recently instigated weapon damage (the confirmed hits) */
 	TArray<FIMGScreenSpaceHitLocation> LastWeaponDamageScreenLocations;
 
 	/** The unconfirmed hits */
 	TArray<FIMGServerSideHitMarkerBatch> UnconfirmedServerSideHitMarkers;
+	int32 NextHitMarkerBatchId = 0;
+	TWeakObjectPtr<APawn> ObservedPawn;
+	TWeakObjectPtr<class UIMGEquipmentManagerComponent> CachedEquipmentManager;
 };

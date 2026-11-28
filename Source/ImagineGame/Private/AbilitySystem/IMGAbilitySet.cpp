@@ -31,41 +31,38 @@ void FIMGAbilitySet_GrantedHandles::AddAttributeSet(UAttributeSet* Set)
 
 void FIMGAbilitySet_GrantedHandles::TakeFromAbilitySystem(UIMGAbilitySystemComponent* IMGASC)
 {
-	check(IMGASC);
-
-	if (!IMGASC->IsOwnerActorAuthoritative())
+	if (!IsValid(IMGASC) || !IMGASC->IsOwnerActorAuthoritative())
 	{
-		// Must be authoritative to give or take ability sets.
 		return;
 	}
-
-	for (const FGameplayAbilitySpecHandle& Handle : AbilitySpecHandles)
-	{
-		if (Handle.IsValid())
-		{
-			IMGASC->ClearAbility(Handle);
-		}
-	}
-
-	for (const FActiveGameplayEffectHandle& Handle : GameplayEffectHandles)
-	{
-		if (Handle.IsValid())
-		{
-			IMGASC->RemoveActiveGameplayEffect(Handle);
-		}
-	}
-
-	for (UAttributeSet* Set : GrantedAttributeSets)
-	{
-		if (Set)
-		{
-			IMGASC->RemoveRuntimeAttributeSet(Set);
-		}
-	}
-
+	const TWeakObjectPtr<UIMGAbilitySystemComponent> ASC = IMGASC;
+	const auto Abilities = MoveTemp(AbilitySpecHandles);
+	const auto Effects = MoveTemp(GameplayEffectHandles);
+	const auto Attributes = MoveTemp(GrantedAttributeSets);
 	AbilitySpecHandles.Reset();
 	GameplayEffectHandles.Reset();
 	GrantedAttributeSets.Reset();
+	for (FGameplayAbilitySpecHandle Handle : Abilities)
+	{
+		if (ASC.IsValid() && Handle.IsValid())
+		{
+			ASC->ClearAbility(Handle);
+		}
+	}
+	for (FActiveGameplayEffectHandle Handle : Effects)
+	{
+		if (ASC.IsValid() && Handle.IsValid())
+		{
+			ASC->RemoveActiveGameplayEffect(Handle);
+		}
+	}
+	for (const TWeakObjectPtr<UAttributeSet>& Set : Attributes)
+	{
+		if (ASC.IsValid() && Set.IsValid())
+		{
+			ASC->RemoveRuntimeAttributeSet(Set.Get());
+		}
+	}
 }
 
 UIMGAbilitySet::UIMGAbilitySet(const FObjectInitializer& ObjectInitializer)

@@ -13,6 +13,10 @@ int32 UIMGHotfixManager::GameHotfixCounter = 0;
 
 UIMGHotfixManager::UIMGHotfixManager()
 {
+	if (IsTemplate())
+	{
+		return;
+	}
 #if !UE_BUILD_SHIPPING
 	OnScreenMessageHandle = FCoreDelegates::OnGetOnScreenMessages.AddUObject(this, &UIMGHotfixManager::GetOnScreenMessages);
 #endif // !UE_BUILD_SHIPPING
@@ -54,13 +58,16 @@ void UIMGHotfixManager::OnHotfixCompleted(EHotfixResult HotfixResult)
 #endif
 }
 
-UIMGHotfixManager::~UIMGHotfixManager()
+void UIMGHotfixManager::BeginDestroy()
 {
+	FTSTicker::GetCoreTicker().RemoveTicker(RequestPatchAssetsHandle);
+	RequestPatchAssetsHandle.Reset();
 	ClearOnHotfixCompleteDelegate_Handle(HotfixCompleteDelegateHandle);
 
 #if !UE_BUILD_SHIPPING
 	FCoreDelegates::OnGetOnScreenMessages.Remove(OnScreenMessageHandle);
 #endif // !UE_BUILD_SHIPPING
+	Super::BeginDestroy();
 }
 
 bool UIMGHotfixManager::WantsHotfixProcessing(const FCloudFileHeader& FileHeader)

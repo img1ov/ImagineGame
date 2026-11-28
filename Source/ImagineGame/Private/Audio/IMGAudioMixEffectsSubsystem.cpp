@@ -24,7 +24,7 @@ void UIMGAudioMixEffectsSubsystem::Initialize(FSubsystemCollectionBase& Collecti
 
 void UIMGAudioMixEffectsSubsystem::Deinitialize()
 {
-	if (ULoadingScreenManager* LoadingScreenManager = UGameInstance::GetSubsystem<ULoadingScreenManager>(GetWorld()->GetGameInstance()))
+	if (ULoadingScreenManager* LoadingScreenManager = UGameInstance::GetSubsystem<ULoadingScreenManager>(GetWorld() ? GetWorld()->GetGameInstance() : nullptr))
 	{
 		LoadingScreenManager->OnLoadingScreenVisibilityChangedDelegate().RemoveAll(this);
 		ApplyOrRemoveLoadingScreenMix(false);
@@ -41,7 +41,7 @@ bool UIMGAudioMixEffectsSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 	{
 		if (UWorld* World = Outer->GetWorld())
 		{
-			bShouldCreateSubsystem = DoesSupportWorldType(World->WorldType) && bShouldCreateSubsystem;
+			bShouldCreateSubsystem = DoesSupportWorldType(World->WorldType) && World->GetNetMode() != NM_DedicatedServer && bShouldCreateSubsystem;
 		}
 	}
 
@@ -54,168 +54,42 @@ void UIMGAudioMixEffectsSubsystem::PostInitialize()
 
 	if (const UIMGAudioSettings* IMGAudioSettings = GetDefault<UIMGAudioSettings>())
 	{
-		if (UObject* ObjPath = IMGAudioSettings->DefaultControlBusMix.TryLoad())
+		auto LoadAsset = []<typename AssetType>(const FSoftObjectPath& Path, TObjectPtr<AssetType>& Destination)
 		{
-			if (USoundControlBusMix* SoundControlBusMix = Cast<USoundControlBusMix>(ObjPath))
-			{
-				DefaultBaseMix = SoundControlBusMix;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBusMix, TEXT("Default Control Bus Mix reference missing from IMG Audio Settings."));
-			}
-		}
+			Destination = Cast<AssetType>(Path.TryLoad());
+		};
+		LoadAsset(IMGAudioSettings->DefaultControlBusMix, DefaultBaseMix);
+		LoadAsset(IMGAudioSettings->LoadingScreenControlBusMix, LoadingScreenMix);
+		LoadAsset(IMGAudioSettings->UserSettingsControlBusMix, UserMix);
+		LoadAsset(IMGAudioSettings->OverallVolumeControlBus, OverallControlBus);
+		LoadAsset(IMGAudioSettings->MusicVolumeControlBus, MusicControlBus);
+		LoadAsset(IMGAudioSettings->SoundFXVolumeControlBus, SoundFXControlBus);
+		LoadAsset(IMGAudioSettings->DialogueVolumeControlBus, DialogueControlBus);
+		LoadAsset(IMGAudioSettings->VoiceChatVolumeControlBus, VoiceChatControlBus);
 
-		if (UObject* ObjPath = IMGAudioSettings->LoadingScreenControlBusMix.TryLoad())
+		auto LoadChains = [](const TArray<FIMGSubmixEffectChainMap>& Sources, TArray<FIMGAudioSubmixEffectsChain>& Destination)
 		{
-			if (USoundControlBusMix* SoundControlBusMix = Cast<USoundControlBusMix>(ObjPath))
+			Destination.Reset(Sources.Num());
+			for (const FIMGSubmixEffectChainMap& Source : Sources)
 			{
-				LoadingScreenMix = SoundControlBusMix;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBusMix, TEXT("Loading Screen Control Bus Mix reference missing from IMG Audio Settings."));
-			}
-		}
-
-		if (UObject* ObjPath = IMGAudioSettings->UserSettingsControlBusMix.TryLoad())
-		{
-			if (USoundControlBusMix* SoundControlBusMix = Cast<USoundControlBusMix>(ObjPath))
-			{
-				UserMix = SoundControlBusMix;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBusMix, TEXT("User Control Bus Mix reference missing from IMG Audio Settings."));
-			}
-		}
-
-		if (UObject* ObjPath = IMGAudioSettings->OverallVolumeControlBus.TryLoad())
-		{
-			if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-			{
-				OverallControlBus = SoundControlBus;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBus, TEXT("Overall Control Bus reference missing from IMG Audio Settings."));
-			}
-		}
-
-		if (UObject* ObjPath = IMGAudioSettings->MusicVolumeControlBus.TryLoad())
-		{
-			if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-			{
-				MusicControlBus = SoundControlBus;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBus, TEXT("Music Control Bus reference missing from IMG Audio Settings."));
-			}
-		}
-
-		if (UObject* ObjPath = IMGAudioSettings->SoundFXVolumeControlBus.TryLoad())
-		{
-			if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-			{
-				SoundFXControlBus = SoundControlBus;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBus, TEXT("SoundFX Control Bus reference missing from IMG Audio Settings."));
-			}
-		}
-
-		if (UObject* ObjPath = IMGAudioSettings->DialogueVolumeControlBus.TryLoad())
-		{
-			if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-			{
-				DialogueControlBus = SoundControlBus;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBus, TEXT("Dialogue Control Bus reference missing from IMG Audio Settings."));
-			}
-		}
-
-		if (UObject* ObjPath = IMGAudioSettings->VoiceChatVolumeControlBus.TryLoad())
-		{
-			if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-			{
-				VoiceChatControlBus = SoundControlBus;
-			}
-			else
-			{
-				ensureMsgf(SoundControlBus, TEXT("VoiceChat Control Bus reference missing from IMG Audio Settings."));
-			}
-		}
-
-		// Load HDR Submix Effect Chain
-		for (const FIMGSubmixEffectChainMap& SoftSubmixEffectChain : IMGAudioSettings->HDRAudioSubmixEffectChain)
-		{
-			FIMGAudioSubmixEffectsChain NewEffectChain;
-
-			if (UObject* SubmixObjPath = SoftSubmixEffectChain.Submix.LoadSynchronous())
-			{
-				if (USoundSubmix* Submix = Cast<USoundSubmix>(SubmixObjPath))
+				USoundSubmix* Submix = Source.Submix.LoadSynchronous();
+				if (!Submix)
 				{
-					NewEffectChain.Submix = Submix;
-					TArray<USoundEffectSubmixPreset*> NewPresetChain;
-
-					for (const TSoftObjectPtr<USoundEffectSubmixPreset>& SoftEffect : SoftSubmixEffectChain.SubmixEffectChain)
+					continue;
+				}
+				FIMGAudioSubmixEffectsChain& Chain = Destination.AddDefaulted_GetRef();
+				Chain.Submix = Submix;
+				for (const TSoftObjectPtr<USoundEffectSubmixPreset>& SoftEffect : Source.SubmixEffectChain)
+				{
+					if (USoundEffectSubmixPreset* Effect = SoftEffect.LoadSynchronous())
 					{
-						if (UObject* EffectObjPath = SoftEffect.LoadSynchronous())
-						{
-							if (USoundEffectSubmixPreset* SubmixPreset = Cast<USoundEffectSubmixPreset>(EffectObjPath))
-							{
-								NewPresetChain.Add(SubmixPreset);
-							}
-						}
+						Chain.SubmixEffectChain.Add(Effect);
 					}
-
-					NewEffectChain.SubmixEffectChain.Append(NewPresetChain);
 				}
 			}
-
-			HDRSubmixEffectChain.Add(NewEffectChain);
-		}
-
-		// Load LDR Submix Effect Chain
-		for (const FIMGSubmixEffectChainMap& SoftSubmixEffectChain : IMGAudioSettings->LDRAudioSubmixEffectChain)
-		{
-			FIMGAudioSubmixEffectsChain NewEffectChain;
-
-			if (UObject* SubmixObjPath = SoftSubmixEffectChain.Submix.LoadSynchronous())
-			{
-				if (USoundSubmix* Submix = Cast<USoundSubmix>(SubmixObjPath))
-				{
-					NewEffectChain.Submix = Submix;
-					TArray<USoundEffectSubmixPreset*> NewPresetChain;
-
-					for (const TSoftObjectPtr<USoundEffectSubmixPreset>& SoftEffect : SoftSubmixEffectChain.SubmixEffectChain)
-					{
-						if (UObject* EffectObjPath = SoftEffect.LoadSynchronous())
-						{
-							if (USoundEffectSubmixPreset* SubmixPreset = Cast<USoundEffectSubmixPreset>(EffectObjPath))
-							{
-								NewPresetChain.Add(SubmixPreset);
-							}
-						}
-					}
-
-					NewEffectChain.SubmixEffectChain.Append(NewPresetChain);
-				}
-			}
-
-			LDRSubmixEffectChain.Add(NewEffectChain);
-		}
-	}
-
-	// Register with the loading screen manager
-	if (ULoadingScreenManager* LoadingScreenManager = UGameInstance::GetSubsystem<ULoadingScreenManager>(GetWorld()->GetGameInstance()))
-	{
-		LoadingScreenManager->OnLoadingScreenVisibilityChangedDelegate().AddUObject(this, &ThisClass::OnLoadingScreenStatusChanged);
-		ApplyOrRemoveLoadingScreenMix(LoadingScreenManager->GetLoadingScreenDisplayStatus());
+		};
+		LoadChains(IMGAudioSettings->HDRAudioSubmixEffectChain, HDRSubmixEffectChain);
+		LoadChains(IMGAudioSettings->LDRAudioSubmixEffectChain, LDRSubmixEffectChain);
 	}
 }
 
@@ -232,30 +106,27 @@ void UIMGAudioMixEffectsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		}
 
 		// Retrieve the user settings
-		if (const UIMGSettingsLocal* IMGSettingsLocal = GetDefault<UIMGSettingsLocal>())
+		if (const UIMGSettingsLocal* IMGSettingsLocal = UIMGSettingsLocal::Get())
 		{
 			// Activate the User Mix
 			if (UserMix)
 			{
 				UAudioModulationStatics::ActivateBusMix(World, UserMix);
 
-				if (OverallControlBus && MusicControlBus && SoundFXControlBus && DialogueControlBus && VoiceChatControlBus)
+				TArray<FSoundControlBusMixStage> Stages;
+				auto AddStage = [&](USoundControlBus* Bus, float Volume)
 				{
-					const FSoundControlBusMixStage OverallControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, OverallControlBus, IMGSettingsLocal->GetOverallVolume());
-					const FSoundControlBusMixStage MusicControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, MusicControlBus, IMGSettingsLocal->GetMusicVolume());
-					const FSoundControlBusMixStage SoundFXControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, SoundFXControlBus, IMGSettingsLocal->GetSoundFXVolume());
-					const FSoundControlBusMixStage DialogueControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, DialogueControlBus, IMGSettingsLocal->GetDialogueVolume());
-					const FSoundControlBusMixStage VoiceChatControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, VoiceChatControlBus, IMGSettingsLocal->GetVoiceChatVolume());
-
-					TArray<FSoundControlBusMixStage> ControlBusMixStageArray;
-					ControlBusMixStageArray.Add(OverallControlBusMixStage);
-					ControlBusMixStageArray.Add(MusicControlBusMixStage);
-					ControlBusMixStageArray.Add(SoundFXControlBusMixStage);
-					ControlBusMixStageArray.Add(DialogueControlBusMixStage);
-					ControlBusMixStageArray.Add(VoiceChatControlBusMixStage);
-
-					UAudioModulationStatics::UpdateMix(World, UserMix, ControlBusMixStageArray);
-				}
+					if (IsValid(Bus))
+					{
+						Stages.Add(UAudioModulationStatics::CreateBusMixStage(World, Bus, Volume));
+					}
+				};
+				AddStage(OverallControlBus, IMGSettingsLocal->GetOverallVolume());
+				AddStage(MusicControlBus, IMGSettingsLocal->GetMusicVolume());
+				AddStage(SoundFXControlBus, IMGSettingsLocal->GetSoundFXVolume());
+				AddStage(DialogueControlBus, IMGSettingsLocal->GetDialogueVolume());
+				AddStage(VoiceChatControlBus, IMGSettingsLocal->GetVoiceChatVolume());
+				UAudioModulationStatics::UpdateMix(World, UserMix, Stages);
 			}
 
 			ApplyDynamicRangeEffectsChains(IMGSettingsLocal->IsHDRAudioModeEnabled());
@@ -265,21 +136,8 @@ void UIMGAudioMixEffectsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UIMGAudioMixEffectsSubsystem::ApplyDynamicRangeEffectsChains(bool bHDRAudio)
 {
-	TArray<FIMGAudioSubmixEffectsChain> AudioSubmixEffectsChainToApply;
-	TArray<FIMGAudioSubmixEffectsChain> AudioSubmixEffectsChainToClear;
-
-	// If HDR Audio is selected, then we clear out any existing LDR Submix Effect Chain Overrides
-	// otherwise the reverse is the case.
-	if (bHDRAudio)
-	{
-		AudioSubmixEffectsChainToApply.Append(HDRSubmixEffectChain);
-		AudioSubmixEffectsChainToClear.Append(LDRSubmixEffectChain);
-	}
-	else
-	{
-		AudioSubmixEffectsChainToApply.Append(LDRSubmixEffectChain);
-		AudioSubmixEffectsChainToClear.Append(HDRSubmixEffectChain);
-	}
+	const TArray<FIMGAudioSubmixEffectsChain>& AudioSubmixEffectsChainToApply = bHDRAudio ? HDRSubmixEffectChain : LDRSubmixEffectChain;
+	const TArray<FIMGAudioSubmixEffectsChain>& AudioSubmixEffectsChainToClear = bHDRAudio ? LDRSubmixEffectChain : HDRSubmixEffectChain;
 
 	// We want to collect just the submixes we need to actually clear, otherwise they'll be overridden by the new settings
 	TArray<USoundSubmix*> SubmixesLeftToClear;

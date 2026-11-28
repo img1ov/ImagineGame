@@ -2,12 +2,11 @@
 
 运行时合同见 [Traversal 检测与执行](traversal.md)，编辑器目录见 [工程方向与编辑器](project.md)。
 
-## 待实施：面向 Agent 的采集与导出精简
+## 面向 Agent 的分析导出
 
-- 用户明确导出最终主要由 Agent 阅读，要求同时审查运行时和 JSON 冗余；继续列为待实施；当前优先完成 Ragdoll 运行验收，具体采集删减与格式改造另行按范围执行。以下是待实施方向，不代表已修改采集或导出合同。
-- 已核对：`IMGTraversalDebugTrace::Output` 将完整 Frame 序列化为 FrameV4；`IMGTraversalTraceExport.cpp::RecordObject` 用 `UStructToJsonObject` 递归导出，范围导出逐条写完整帧，没有面向分析任务的字段投影。`IMGTraversalDebug.cpp::State` 的 Detail 字符串重复写入 Sequence/Active/Instance，而事件结构已有对应身份字段。Details/时间轴隐藏不等于采集或导出已删减。
-- 实施先逐项核对生产者、Rewind/Graph/Details 消费者及 Agent 诊断用途。无消费者或无诊断作用的数据从采集源删除；重复身份/静态路径优先归入元数据或动作上下文，纯绘图样式不进入默认 Agent 导出，未变化状态与明细文本按实际诊断用途去重。视口回放仍消费的必要图元不因 Agent 无需样式而直接删除。
-- 导出优先表达动作/尝试、关键事件、判定输入与阈值、失败原因及必要轨迹；保留 Actor/Role/NetMode、Attempt/Spec/PredKey/Sequence/Montage 实例的关联能力、时间与单位、Dropped/覆盖范围及数据缺失语义。同帧多次检测、纠偏/Replay 和结束前后的关键证据不能按帧或显示重复直接合并；具体删减字段和采样策略仍待完整调用链审查。格式变更升级相应 Trace/导出版本，不为精简新增长期兼容壳。
+- IMGTraversalDebugTrace 保留完整 FrameV4 采集与 Rewind 绘图数据；默认 JSON 导出是版本 3 分析投影。RecordObject / 单帧复制 / 范围导出共用转换：省去图元 Color、Thickness 和点/线/箭头的绘图 Size；保留球半径、胶囊半高/半径、位置、阶段、用途及关联身份。
+- 空字符串/空数组省略，元数据明确其含义；Dropped、覆盖范围、角色/网络端、时间基准、Attempt/Spec/PredKey/Sequence/Montage 等诊断和关联字段继续保留。64 位整数仍以十进制字符串导出。
+- State 事件的 Detail 不重复拼接已有的 Sequence/Active/Instance 字段；事件身份来自结构化字段。该文本和导出投影变化不改变原生 FrameV4 序列化合同。
 
 ## 调试工具与记录合同
 
@@ -20,14 +19,14 @@
 | Traversal轨道 | 父轨道看概览/关键事件；Requests / GA、Detection、Execution、Network / Replay各看本领域Details。隐藏轨道停止回看绘制，不停止采集。 |
 | `IMG.Traversal.DebugDraw 0/1` | 默认0，全局几何show/hide，现场与Rewind共用。开关不写入配置，每次进程启动使用默认值；不影响Rewind采集。无等级、阶段掩码和世界长文字。 |
 | `IMG.Traversal.DebugGraph 0/1` | 默认0，四框显示实际平面速度、Montage资产归一化位置、最近一次检测耗时/查询次数；第五框横跨两列，对比原始Montage根运动高度与执行胶囊高度。现场取本地Pawn，回看取当前显示轨道；不造Contact/EnableWarping曲线。 |
-| Copy frame JSON | 复制当前完整帧，含所有轨道、候选、事件、图元；不受搜索或分页影响。 |
-| Export visible range | 停止录制后，将该角色与时间轴可见范围重叠的全部已分析帧导出为JSONL；边界保留完整帧和同时间戳的多次提交。客户端/权威端分别导出。 |
+| Copy frame JSON | 复制当前帧的版本 3 分析投影，覆盖所有轨道、候选、事件和诊断几何；省略规则见上，不受搜索或分页影响。 |
+| Export visible range | 停止录制后，将该角色与时间轴可见范围重叠的全部已分析帧导出为JSONL；边界保留整条分析投影和同时间戳的多次提交。客户端/权威端分别导出。 |
 | Last export | 完整路径可选中复制；剪贴板图标复制路径，文件夹图标定位文件。失败保留上次成功路径；文件已移走则提示重新导出。 |
 
 - 调试文字只进Details；常规Warning/Verbose仍用 `LogIMGTraversal` 写Output Log。旧Visual Logger桥接、Traversal GameplayDebugger Category、F6..F10、采集/等级/阶段/角色过滤、残留时长及两个DDCvar.Traversal配置均已移除，无兼容别名。旧Visual Logging录制需重新录制，不能追溯删除或转换。
 - 本地分析优先读取 `Saved/Debug/Traversal` 最新JSONL的metadata与全部帧，再按ActorId/Role/NetMode、Spec/PredKey、Attempt、Sequence和Montage实例关联。先核对Dropped、范围是否包含开始和结束、是否只有客户端记录；有最后检测摘要不等于该帧重新检测。单端记录不能替代服务端重检，跨进程录制时间也不能直接当作同一时钟。
 - Warp排查先区分目标接触点、接触窗末胶囊、完整播放路径终点和实际结束胶囊。Mantle 的 TopContactWindow、Hurdle 的 LandingWindow/BackFloorWindow 都以所选窗末为口径，不套用 PlaybackPath.PlacementTime/动画全长。完整路径终点含窗后根运动，不能冒充落地点；提前中断也不能反证或证明完整路径XY正确。Landing clearance胶囊另含校验余量。PlacementEvaluation/LandingEvaluation记录StartTime、求值终点、参考/修正Target、窗口时间、IncludeTail和中心；PlacementWindow记录首次投影的实际入窗时间、剩余平移、原生尾段扣除、WarpPoint/RootOffset与轴选项。旧记录可能仍用 PlaybackEnd/IncludeTail=1，须按记录版本和事件内容解释，不能套用新算法。
-- MontageStopped后的Montage_GetPosition可能为0，不能据此认为动画回到了0。应取最后活动帧与事件时序，实际播放时长须减去 Selection.StartTime。新事件 `MontageInterrupted` 对应任务 OnInterrupted（Montage 中断或 GA 取消转发），`MontageTaskCancelled` 对应 OnCancelled（启动失败或 ExternalCancel），记录可观察实例位置/ID、当前活动 Montage、AnimInstance 与结束标志；实例已销毁时位置为 -1。Rewind 继续识别旧合并事件 MontageInterruptedOrCancelled。原生 CancelAbility 先广播取消再 EndAbility，本项目回调可能先 K2_EndAbility，因此 End 日志 Cancelled=0 不能单独排除 GAS 取消或判定中断来源。只有本端 JSONL 时不以晚到权威结束快照倒推最初停止原因，也不以复制 Montage 重试排除自主代理的 GAS 取消。
+- MontageStopped后的Montage_GetPosition可能为0，不能据此认为动画回到了0。应取最后活动帧与事件时序，实际播放时长须减去 Selection.StartTime。新事件 `MontageInterrupted` 对应任务 OnInterrupted（Montage 中断或 GA 取消转发），`MontageTaskCancelled` 对应 OnCancelled（启动失败或 ExternalCancel），记录可观察实例位置/ID、当前活动 Montage、AnimInstance 与结束标志；实例已销毁时位置为 -1。Rewind 继续识别旧合并事件 MontageInterruptedOrCancelled。原生 CancelAbility 先广播取消再 EndAbility，当前异常回调以 cancelled EndAbility 收尾；旧记录中可能出现 K2_EndAbility 产生的 Cancelled=0，分析时须结合版本与事件时序。只有本端 JSONL 时不以晚到权威结束快照倒推最初停止原因，也不以复制 Montage 重试排除自主代理的 GAS 取消。
 
 - Mantle 地面交接事件：`GroundHandoff` 记录当前Move后的实际胶囊、路径边界、支撑/法线及失败原因；`GroundHandoffCorrection` 记录已接受的纠偏Move/模式，`ReplayGroundHandoff` 记录回放跨界，`GroundHandoffFailed` 是业务失败/取消出口。State详情含MovementPhase、GroundHandoffTime和MaxGroundAdjustment。事件复用原有Trace/JSONL文本，无结构版本变化；绿色准备胶囊仍是预计算结果，不等于交接时实际中心。
 
@@ -66,8 +65,8 @@
 
 ### 文本导出与精度
 
-- 输出 `Saved/Debug/Traversal/Traversal_<ActorId>_<UTC>_<Guid>.jsonl`：UTF-8，首行版本2元数据（角色/世界、范围、帧数、枚举含义、时间基准），后续每行完整Frame。单帧复制为格式化JSON。只导出已分析快照，不生成未录制内容，也不替代utrace。
-- 64位整数用十进制字符串，避免Cycle/ActorId/Frame/Attempt经过double丢精度。结构体强制递归为JSON对象，避免原生math ExportTextItem先转成精度受限字符串；旧版本1文本仍可读。转换与行级复制共用RecordToJson/RecordObject，不改变原生Trace格式。
+- 输出 `Saved/Debug/Traversal/Traversal_<ActorId>_<UTC>_<Guid>.jsonl`：UTF-8，首行版本3元数据（角色/世界、范围、帧数、枚举含义、时间基准），后续每行分析投影Frame。单帧复制为格式化JSON。只导出已分析快照，不生成未录制内容，也不替代utrace。
+- 64位整数用十进制字符串，避免Cycle/ActorId/Frame/Attempt经过double丢精度。结构体强制递归为JSON对象，避免原生math ExportTextItem先转成精度受限字符串；原生 Trace 的旧版本读取保持独立。转换与行级复制共用RecordToJson/RecordObject，不改变原生Trace格式。
 - Session锁内仅复制不可变帧引用，JSON转换、进度/取消和磁盘I/O均在解锁后。无Session/无数据/写入失败显示原因；唯一文件名且不覆盖，取消/失败清理部分文件，清理失败给出路径。
 
 ### 图元、Graph与排查边界

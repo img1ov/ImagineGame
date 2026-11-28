@@ -29,7 +29,7 @@ FSlateRenderTransform SCircumferenceMarkerWidget::GetMarkerRenderTransform(const
 	if (bReticleCornerOutsideSpreadRadius)
 	{
 		XRadius += MarkerBrush->ImageSize.X * 0.5f;
-		YRadius += MarkerBrush->ImageSize.X * 0.5f;
+		YRadius += MarkerBrush->ImageSize.Y * 0.5f;
 	}
 
 	// Get the angle and orientation for this reticle corner
@@ -76,7 +76,10 @@ int32 SCircumferenceMarkerWidget::OnPaint(const FPaintArgs& Args, const FGeometr
 
 FVector2D SCircumferenceMarkerWidget::ComputeDesiredSize(float) const
 {
-	check(MarkerBrush);
+	if (!MarkerBrush)
+	{
+		return FVector2D::ZeroVector;
+	}
 	const float SampledRadius = Radius.Get();
 	return FVector2D((MarkerBrush->ImageSize.X + SampledRadius) * 2.0f, (MarkerBrush->ImageSize.Y + SampledRadius) * 2.0f);
 }

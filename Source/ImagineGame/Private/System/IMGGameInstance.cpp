@@ -21,6 +21,7 @@
 
 namespace IMG
 {
+#if !UE_BUILD_SHIPPING
 	static bool bTestEncryption = false;
 	static FAutoConsoleVariableRef CVarIMGTestEncryption(
 		TEXT("IMG.TestEncryption"),
@@ -77,6 +78,7 @@ namespace IMG
 			}));
 #endif // UE_BUILD_SHIPPING
 #endif // UE_WITH_DTLS
+#endif // !UE_BUILD_SHIPPING
 };
 
 UIMGGameInstance::UIMGGameInstance(const FObjectInitializer& ObjectInitializer)
@@ -99,6 +101,7 @@ void UIMGGameInstance::Init()
 		ComponentManager->RegisterInitState(IMGGameplayTags::InitState_GameplayReady, false, IMGGameplayTags::InitState_DataInitialized);
 	}
 
+	#if !UE_BUILD_SHIPPING
 	// Initialize the debug key with a set value for AES256. This is not secure and for example purposes only.
 	DebugTestEncryptionKey.SetNum(32);
 
@@ -107,6 +110,7 @@ void UIMGGameInstance::Init()
 		DebugTestEncryptionKey[i] = uint8(i);
 	}
 
+#endif
 	if (UCommonSessionSubsystem* SessionSubsystem = GetSubsystem<UCommonSessionSubsystem>())
 	{
 		SessionSubsystem->OnPreClientTravelEvent.AddUObject(this, &UIMGGameInstance::OnPreClientTravelToSession);
@@ -165,6 +169,9 @@ void UIMGGameInstance::ReceivedNetworkEncryptionToken(const FString& EncryptionT
 	// but it will generally contain information used to generate a unique encryption key, such as a user and/or session ID.
 
 	FEncryptionKeyResponse Response(EEncryptionResponse::Failure, TEXT("Unknown encryption failure"));
+#if UE_BUILD_SHIPPING
+	Response.ErrorMsg = TEXT("Debug encryption is disabled.");
+#else
 
 	if (EncryptionToken.IsEmpty())
 	{
@@ -231,6 +238,7 @@ void UIMGGameInstance::ReceivedNetworkEncryptionToken(const FString& EncryptionT
 		}
 	}
 
+#endif
 	Delegate.ExecuteIfBound(Response);
 }
 
@@ -242,6 +250,10 @@ void UIMGGameInstance::ReceivedNetworkEncryptionAck(const FOnEncryptionKeyRespon
 	// call the response delegate passed in once the key is known.
 
 	FEncryptionKeyResponse Response;
+#if UE_BUILD_SHIPPING
+	Response.Response = EEncryptionResponse::Failure;
+	Response.ErrorMsg = TEXT("Debug encryption is disabled.");
+#else
 
 #if UE_WITH_DTLS
 	if (IMG::bUseDTLSEncryption)
@@ -265,7 +277,12 @@ void UIMGGameInstance::ReceivedNetworkEncryptionAck(const FOnEncryptionKeyRespon
 				// But for testing purposes...
 				FString DebugFile = FPaths::Combine(*FPaths::ProjectSavedDir(), TEXT("DTLS")) / FPaths::MakeValidFileName(EncryptionToken) + TEXT("_server.txt");
 				FString FingerprintStr;
-				FFileHelper::LoadFileToString(FingerprintStr, *DebugFile);
+				if (!FFileHelper::LoadFileToString(FingerprintStr, *DebugFile) || FingerprintStr.IsEmpty() || FingerprintStr.Len() % 2 != 0)
+				{
+					Response.ErrorMsg = TEXT("Unable to load certificate fingerprint.");
+					Delegate.ExecuteIfBound(Response);
+					return;
+				}
 
 				Response.EncryptionData.Fingerprint.AddUninitialized(FingerprintStr.Len() / 2);
 				HexToBytes(FingerprintStr, Response.EncryptionData.Fingerprint.GetData());
@@ -291,6 +308,8 @@ void UIMGGameInstance::ReceivedNetworkEncryptionAck(const FOnEncryptionKeyRespon
 				{
 					Response.Response = EEncryptionResponse::Failure;
 					Response.ErrorMsg = TEXT("Unable to obtain certificate.");
+					Delegate.ExecuteIfBound(Response);
+					return;
 				}
 			}
 
@@ -306,11 +325,13 @@ void UIMGGameInstance::ReceivedNetworkEncryptionAck(const FOnEncryptionKeyRespon
 		Response.EncryptionData.Key = DebugTestEncryptionKey;
 	}
 
+#endif
 	Delegate.ExecuteIfBound(Response);
 }
 
 void UIMGGameInstance::OnPreClientTravelToSession(FString& URL)
 {
+#if !UE_BUILD_SHIPPING
 	// Add debug encryption token if desired.
 	if (IMG::bTestEncryption)
 	{
@@ -335,4 +356,5 @@ void UIMGGameInstance::OnPreClientTravelToSession(FString& URL)
 			URL += TEXT("?EncryptionToken=1");
 		}
 	}
+#endif
 }

@@ -210,13 +210,17 @@ void UIMGAbilitySystemComponent::ResetGameplayTagCounts(FGameplayTagContainer Ta
 	}
 }
 
-void UIMGAbilitySystemComponent::AddDynamicTagGameplayEffect(const FGameplayTag& Tag)
+FActiveGameplayEffectHandle UIMGAbilitySystemComponent::AddDynamicTagGameplayEffect(const FGameplayTag& Tag)
 {
+	if (!Tag.IsValid())
+	{
+		return {};
+	}
 	const TSubclassOf<UGameplayEffect> DynamicTagGE = UIMGAssetManager::GetSubclass(UIMGGameData::Get().DynamicTagGameplayEffect);
 	if (!DynamicTagGE)
 	{
 		UE_LOG(LogIMGAbilitySystem, Warning, TEXT("AddDynamicTagGameplayEffect: Unable to find DynamicTagGameplayEffect [%s]."), *UIMGGameData::Get().DynamicTagGameplayEffect.GetAssetName());
-		return;
+		return {};
 	}
 
 	const FGameplayEffectSpecHandle SpecHandle = MakeOutgoingSpec(DynamicTagGE, 1.0f, MakeEffectContext());
@@ -225,12 +229,12 @@ void UIMGAbilitySystemComponent::AddDynamicTagGameplayEffect(const FGameplayTag&
 	if (!Spec)
 	{
 		UE_LOG(LogIMGAbilitySystem, Warning, TEXT("AddDynamicTagGameplayEffect: Unable to make outgoing spec for [%s]."), *GetNameSafe(DynamicTagGE));
-		return;
+		return {};
 	}
 
 	Spec->DynamicGrantedTags.AddTag(Tag);
 
-	ApplyGameplayEffectSpecToSelf(*Spec);
+	return ApplyGameplayEffectSpecToSelf(*Spec);
 }
 
 void UIMGAbilitySystemComponent::RemoveDynamicTagGameplayEffect(const FGameplayTag& Tag)

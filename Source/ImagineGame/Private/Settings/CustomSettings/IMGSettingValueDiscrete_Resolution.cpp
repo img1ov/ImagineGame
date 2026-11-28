@@ -123,7 +123,7 @@ void UIMGSettingValueDiscrete_Resolution::InitializeResolutions()
 
 	const FMonitorInfo* const Monitor = GetCurrentMonitor();
 	FScreenResolutionArray ResArray;
-	if (Monitor)
+	if (Monitor && Monitor->NativeWidth > 0 && Monitor->NativeHeight > 0)
 	{
 		RHIGetAvailableResolutionsForDisplay(ResArray, true, Monitor->NativeHandle);
 	}
@@ -261,6 +261,10 @@ TArrayView<const TSharedPtr<UIMGSettingValueDiscrete_Resolution::FScreenResoluti
 // @param FilterThreshold 0/1/2 to make sure we get at least some resolutions (might be an issues with UI but at least we get some resolution entries)
 bool UIMGSettingValueDiscrete_Resolution::ShouldAllowFullScreenResolution(const FScreenResolutionRHI& SrcScreenRes, int32 FilterThreshold) const
 {
+	if (SrcScreenRes.Width == 0 || SrcScreenRes.Height == 0)
+	{
+		return false;
+	}
 	FScreenResolutionRHI ScreenRes = SrcScreenRes;
 
 	// expected: 4:3=1.333, 16:9=1.777, 16:10=1.6, multi-monitor-wide: >2
@@ -287,7 +291,7 @@ bool UIMGSettingValueDiscrete_Resolution::ShouldAllowFullScreenResolution(const 
 
 		// Some platforms might not be able to detect the native resolution of the display device, so don't filter in that case
 		const FMonitorInfo* const Monitor = GetCurrentMonitor();
-		if (Monitor)
+		if (Monitor && Monitor->NativeWidth > 0 && Monitor->NativeHeight > 0)
 		{
 			DisplayAspect = (float)Monitor->NativeWidth / (float)Monitor->NativeHeight;
 		}
@@ -297,7 +301,7 @@ bool UIMGSettingValueDiscrete_Resolution::ShouldAllowFullScreenResolution(const 
 			{
 				const FMonitorInfo& MonitorInfo = CurrentDisplayMetrics.MonitorInfo[MonitorIndex];
 
-				if (MonitorInfo.bIsPrimary)
+				if (MonitorInfo.bIsPrimary && MonitorInfo.NativeWidth > 0 && MonitorInfo.NativeHeight > 0)
 				{
 					DisplayAspect = (float)MonitorInfo.NativeWidth / (float)MonitorInfo.NativeHeight;
 					break;
@@ -347,17 +351,18 @@ int32 UIMGSettingValueDiscrete_Resolution::FindClosestResolutionIndex(const FInt
 {
 	TArrayView<const TSharedPtr<UIMGSettingValueDiscrete_Resolution::FScreenResolutionEntry>> Resolutions = GetSelectedResolutionList();
 	int32 Index = 0;
-	int32 LastDiff = Resolution.SizeSquared();
+	double LastDiff = TNumericLimits<double>::Max();
 
 	for (int32 i = 0, Num = Resolutions.Num(); i < Num; ++i)
 	{
 		// We compare the squared diagonals
-		int32 Diff = FMath::Abs(Resolution.SizeSquared() - Resolutions[i]->GetResolution().SizeSquared());
+		const FIntPoint Candidate = Resolutions[i]->GetResolution();
+		const double Diff = FMath::Square(double(Resolution.X) - Candidate.X) + FMath::Square(double(Resolution.Y) - Candidate.Y);
 		if (Diff <= LastDiff)
 		{
 			Index = i;
+			LastDiff = Diff;
 		}
-		LastDiff = Diff;
 	}
 
 	return Index;

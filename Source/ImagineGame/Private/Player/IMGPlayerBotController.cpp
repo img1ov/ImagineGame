@@ -146,6 +146,10 @@ ETeamAttitude::Type AIMGPlayerBotController::GetTeamAttitudeTowards(const AActor
 		if (const IIMGTeamAgentInterface* TeamAgent = Cast<IIMGTeamAgentInterface>(OtherPawn->GetController()))
 		{
 			FGenericTeamId OtherTeamID = TeamAgent->GetGenericTeamId();
+			if (OtherTeamID == FGenericTeamId::NoTeam || GetGenericTeamId() == FGenericTeamId::NoTeam)
+			{
+				return ETeamAttitude::Neutral;
+			}
 
 			//Checking Other pawn ID to define Attitude
 			if (OtherTeamID.GetId() != GetGenericTeamId().GetId())

@@ -259,8 +259,12 @@ void UIMGCameraComponent::UpdateCameraShakes(float DeltaTime, const FIMGCameraMo
 	SynchronizeCameraShakeContext();
 	const FVector ReferenceLocation = DesiredView.Location;
 	ShakeReferenceLocation = ReferenceLocation;
+	if (CameraShakes.IsEmpty())
+	{
+		return;
+	}
 	const FVector TargetLocation = GetTargetActor()->GetActorLocation();
-	const auto Snapshot = CameraShakes;
+	const TArray<TObjectPtr<UIMGCameraShakeInstance>, TInlineAllocator<8>> Snapshot(CameraShakes);
 	for (UIMGCameraShakeInstance* Shake : Snapshot)
 	{
 		if (!IsValid(Shake)) { CameraShakes.RemoveSingle(Shake); continue; }

@@ -13,9 +13,19 @@ void UIMGBoundActionButton::NativeConstruct()
 
 	if (UCommonInputSubsystem* InputSubsystem = GetInputSubsystem())
 	{
+		InputSubsystem->OnInputMethodChangedNative.RemoveAll(this);
 		InputSubsystem->OnInputMethodChangedNative.AddUObject(this, &ThisClass::HandleInputMethodChanged);
 		HandleInputMethodChanged(InputSubsystem->GetCurrentInputType());
 	}
+}
+
+void UIMGBoundActionButton::NativeDestruct()
+{
+	if (UCommonInputSubsystem* Input = GetInputSubsystem())
+	{
+		Input->OnInputMethodChangedNative.RemoveAll(this);
+	}
+	Super::NativeDestruct();
 }
 
 void UIMGBoundActionButton::HandleInputMethodChanged(ECommonInputType NewInputMethod)

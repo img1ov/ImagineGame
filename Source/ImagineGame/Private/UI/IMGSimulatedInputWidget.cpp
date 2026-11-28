@@ -38,6 +38,7 @@ void UIMGSimulatedInputWidget::NativeConstruct()
 
 void UIMGSimulatedInputWidget::NativeDestruct()
 {
+	FlushSimulatedInput();
 	if (UEnhancedInputLocalPlayerSubsystem* System = GetEnhancedInputSubsystem())
 	{
 		System->ControlMappingsRebuiltDelegate.RemoveAll(this);

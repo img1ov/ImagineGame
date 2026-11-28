@@ -78,7 +78,10 @@ void UIMGHealthComponent::InitializeWithAbilitySystem(UIMGAbilitySystemComponent
 	HealthSet->OnOutOfHealth.AddUObject(this, &ThisClass::HandleOutOfHealth);
 
 	// TEMP: Reset attributes to default values.  Eventually this will be driven by a spread sheet.
-	AbilitySystemComponent->SetNumericAttributeBase(UIMGHealthSet::GetHealthAttribute(), HealthSet->GetMaxHealth());
+	if (Owner->HasAuthority())
+	{
+		AbilitySystemComponent->SetNumericAttributeBase(UIMGHealthSet::GetHealthAttribute(), HealthSet->GetMaxHealth());
+	}
 	if (BindingGeneration != AbilitySystemBindingGeneration)
 	{
 		return;
@@ -271,7 +274,7 @@ void UIMGHealthComponent::StartDeath()
 
 	OnDeathStarted.Broadcast(Owner);
 
-	Owner->ForceNetUpdate();
+	if (Owner->HasAuthority()) { Owner->ForceNetUpdate(); }
 }
 
 void UIMGHealthComponent::FinishDeath()
@@ -293,7 +296,7 @@ void UIMGHealthComponent::FinishDeath()
 
 	OnDeathFinished.Broadcast(Owner);
 
-	Owner->ForceNetUpdate();
+	if (Owner->HasAuthority()) { Owner->ForceNetUpdate(); }
 }
 
 void UIMGHealthComponent::DamageSelfDestruct(bool bFellOutOfWorld)

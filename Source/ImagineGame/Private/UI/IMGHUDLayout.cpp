@@ -38,11 +38,18 @@ void UIMGHUDLayout::NativeOnInitialized()
 
 	RegisterUIActionBinding(FBindUIActionArgs(FUIActionTag::ConvertChecked(TAG_UI_ACTION_ESCAPE), false, FSimpleDelegate::CreateUObject(this, &ThisClass::HandleEscapeAction)));
 
+}
+
+void UIMGHUDLayout::NativeConstruct()
+{
+	Super::NativeConstruct();
 	// If we can display a controller disconnect screen, then listen for the controller state change delegates
 	if (ShouldPlatformDisplayControllerDisconnectScreen())
 	{
 		// Bind to when input device connections change
 		IPlatformInputDeviceMapper& DeviceMapper = IPlatformInputDeviceMapper::Get();
+		DeviceMapper.GetOnInputDeviceConnectionChange().RemoveAll(this);
+		DeviceMapper.GetOnInputDevicePairingChange().RemoveAll(this);
 		DeviceMapper.GetOnInputDeviceConnectionChange().AddUObject(this, &ThisClass::HandleInputDeviceConnectionChanged);
 		DeviceMapper.GetOnInputDevicePairingChange().AddUObject(this, &ThisClass::HandleInputDevicePairingChanged);	
 	}

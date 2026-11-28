@@ -4,8 +4,10 @@
 #include "CommonUIVisibilitySubsystem.h"
 #include "Engine/PlatformSettingsManager.h"
 #include "Misc/App.h"
+#if WITH_EDITOR
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Framework/Notifications/NotificationManager.h"
+#endif
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "DeviceProfiles/DeviceProfile.h"
 

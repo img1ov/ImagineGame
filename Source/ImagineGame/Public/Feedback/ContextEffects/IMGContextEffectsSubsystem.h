@@ -88,6 +88,6 @@ public:
 private:
 
 	UPROPERTY(Transient)
-	TMap<TObjectPtr<AActor>, TObjectPtr<UIMGContextEffectsSet>> ActiveActorEffectsMap;
+	TMap<TWeakObjectPtr<AActor>, TObjectPtr<UIMGContextEffectsSet>> ActiveActorEffectsMap;
 
 };

@@ -57,3 +57,7 @@
 - 目标骨架方案建议（未实现）：外观来源提供有效可见 Mesh 与语义挂点映射，装备消费目标并挂枪；目标动画链在重定向及会影响接触的姿势混合之后进行手部接触修正。常规右手持枪以右手/独立武器控制骨为锚，使用枪体局部握持目标及角色手腕校正求左手 IK；避免每帧读取尚未更新的枪体世界 Socket 回写同一驱动手造成一帧延迟或循环依赖。双手锁定/自由武器运动需明确独立锚点，不把两种驱动方式混用。
 - 配置与表现边界：角色骨名/轴向/RetargetPose/手掌和手指比例由角色配置承担，枪体提供握把位置/朝向；最终手腕位置、旋转与肘部方向须分别处理，手指需握持姿势或专门修正，Two Bone IK 不会自动贴合手指。换弹、掏收、交互通过曲线/状态有选择地释放和恢复手部约束，不能全程固定双手。骨架变化后原 Socket 不会自动生成到目标 Skeleton；[Mesh Socket](https://dev.epicgames.com/documentation/en-us/unreal-engine/skeletal-mesh-sockets-in-unreal-engine) 可为共享 Skeleton 的不同 Mesh 提供独立偏移，异骨架仍须在目标侧配置等价挂点或映射。
 - 待验证：当前角色 Retargeter/辅助骨骼/握持曲线、目标 AnimBP 求值顺序、Tick/LOD/URO、Mesh 替换与枪体重挂、手臂可达性及手指接触均未检查项目 Content 或运行。本轮只读公开资料与本地引擎文本，并更新本索引；不是完整 Fortnite 装备源码移植或项目握持效果验收。
+
+## 本机槽记录
+
+- IMGEquipmentInstance.h 的 FIMGLocalEquipmentActorSlot 将装配配置、本机 Actor、Tick 依赖目标、等待隐藏状态及诊断标记收在同一记录。RefreshLocalActors 负责一轮观察/清理和调度，RefreshLocalActor 处理一个槽；装配回调后沿代次复核。销毁先移走记录并解除 Tick 依赖，GetSpawnedActors 统一过滤无效/销毁中 Actor。

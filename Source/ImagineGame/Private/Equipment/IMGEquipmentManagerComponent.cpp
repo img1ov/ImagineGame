@@ -89,7 +89,7 @@ UIMGAbilitySystemComponent* FIMGEquipmentList::GetAbilitySystemComponent() const
 	return Cast<UIMGAbilitySystemComponent>(UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(OwningActor));
 }
 
-UIMGEquipmentInstance* FIMGEquipmentList::AddEntry(TSubclassOf<UIMGEquipmentDefinition> EquipmentDefinition)
+UIMGEquipmentInstance* FIMGEquipmentList::AddEntry(TSubclassOf<UIMGEquipmentDefinition> EquipmentDefinition, UObject* InInstigator)
 {
 	UIMGEquipmentInstance* Result = nullptr;
 
@@ -109,6 +109,7 @@ UIMGEquipmentInstance* FIMGEquipmentList::AddEntry(TSubclassOf<UIMGEquipmentDefi
 	NewEntry.EquipmentDefinition = EquipmentDefinition;
 	NewEntry.Instance = NewObject<UIMGEquipmentInstance>(OwnerComponent->GetOwner(), InstanceType);  //@TODO: Using the actor instead of component as the outer due to UE-127172
 	Result = NewEntry.Instance;
+	Result->SetInstigator(InInstigator);
 
 	// Ability grants and actor construction may synchronously remove this entry or resize the list.
 	FIMGAbilitySet_GrantedHandles GrantedHandles;
@@ -196,12 +197,12 @@ void UIMGEquipmentManagerComponent::GetLifetimeReplicatedProps(TArray< FLifetime
 	DOREPLIFETIME(ThisClass, EquipmentList);
 }
 
-UIMGEquipmentInstance* UIMGEquipmentManagerComponent::EquipItem(TSubclassOf<UIMGEquipmentDefinition> EquipmentClass)
+UIMGEquipmentInstance* UIMGEquipmentManagerComponent::EquipItem(TSubclassOf<UIMGEquipmentDefinition> EquipmentClass, UObject* InInstigator)
 {
 	UIMGEquipmentInstance* Result = nullptr;
 	if (!bEndingPlay && IsValid(GetOwner()) && !GetOwner()->IsActorBeingDestroyed() && GetOwner()->HasAuthority() && EquipmentClass != nullptr)
 	{
-		Result = EquipmentList.AddEntry(EquipmentClass);
+		Result = EquipmentList.AddEntry(EquipmentClass, InInstigator);
 		if (Result != nullptr)
 		{
 			Result->NotifyEquipped(EquipmentClass);

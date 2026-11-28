@@ -19,7 +19,7 @@ class UIMGPlayerInput : public UEnhancedPlayerInput
 
 public:
 	UIMGPlayerInput();
-	virtual ~UIMGPlayerInput() override;
+	virtual void BeginDestroy() override;
 
 protected:
 	//~ Begin UEnhancedPlayerInput Interface

@@ -73,6 +73,10 @@ void AIMGPlayerController::BeginPlay()
 
 void AIMGPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (const UIMGLocalPlayer* LocalPlayer = Cast<UIMGLocalPlayer>(Player))
+	{
+		LocalPlayer->GetSharedSettings()->OnSettingChanged.RemoveAll(this);
+	}
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -212,7 +216,7 @@ void AIMGPlayerController::PlayerTick(float DeltaTime)
 		if (TargetPawn)
 		{
 			// Update view rotation on the server so it replicates
-			if (HasAuthority() || TargetPawn->IsLocallyControlled())
+			if (HasAuthority())
 			{
 				IMGPlayerState->SetReplicatedViewRotation(TargetPawn->GetViewRotation());
 			}
@@ -350,6 +354,10 @@ void AIMGPlayerController::UpdateHiddenComponents(const FVector& ViewLocation, T
 
 void AIMGPlayerController::SetPlayer(UPlayer* InPlayer)
 {
+	if (const UIMGLocalPlayer* Previous = Cast<UIMGLocalPlayer>(Player))
+	{
+		Previous->GetSharedSettings()->OnSettingChanged.RemoveAll(this);
+	}
 	Super::SetPlayer(InPlayer);
 
 	if (const UIMGLocalPlayer* IMGLocalPlayer = Cast<UIMGLocalPlayer>(InPlayer))
@@ -373,7 +381,7 @@ void AIMGPlayerController::UpdateForceFeedback(IInputInterface* InputInterface, 
 		if (const UCommonInputSubsystem* CommonInputSubsystem = UCommonInputSubsystem::Get(GetLocalPlayer()))
 		{
 			const ECommonInputType CurrentInputType = CommonInputSubsystem->GetCurrentInputType();
-			const IConsoleVariable* ForceFeedbackOverride = IConsoleManager::Get().FindConsoleVariable(TEXT("IMGPC.ShouldAlwaysPlayForceFeedback"));
+			static const IConsoleVariable* ForceFeedbackOverride = IConsoleManager::Get().FindConsoleVariable(TEXT("IMGPC.ShouldAlwaysPlayForceFeedback"));
 			if ((ForceFeedbackOverride && ForceFeedbackOverride->GetBool()) || CurrentInputType == ECommonInputType::Gamepad || CurrentInputType == ECommonInputType::Touch)
 			{
 				InputInterface->SetForceFeedbackChannelValues(ControllerId, ForceFeedbackValues);

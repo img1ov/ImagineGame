@@ -33,3 +33,9 @@
 - 已验证（用户提供的蓝图文本）：服务端初始发放沿 ReceivePossessed → Authority → WaitForExperienceReady.OnReady → WaitForInventoryReadiness → AddInitialInventory；Remote 未连接。宏内部条件未提供，不能由宏名推定 ASC/Parts 就绪，也不能保证客户端复制顺序。客户端装备表现由 Equipment FastArray.PostReplicatedAdd → OnEquipped 触发，Parts 与装备之间没有网络到达顺序保证。
 - 装备引用晚映射：`EquipmentList.PostReplicatedAdd/Change` 共用 NotifyEntryEquipped，以每条本机 NotifiedInstance 弱引用去重；BeginPlay 追补较早到达的条目，PreReplicatedRemove 结束实际已分派的实例。EndPlay 清理时重置分派记录，同组件再次 BeginPlay 可重新读取已有条目。已核对 UE 5.8 传统 `FastArraySerializer::UpdateUnmappedObjects` 的 PostReplicatedChange 路径，以及 Iris `ReplicationReader::ResolveAndDispatchUnresolvedReferencesForObject` 重新应用引用与 `FastArrayReplicationFragmentInternal.h::ApplyReplicatedState` 保留未复制字段并通知变更的路径；两种复制后端的实际乱序仍待运行验证。
 - 待验证：新增收紧后的 GF 两组件动态装配、Parts 移除重加、切枪/死亡过渡与潜在蓝图潜伏回调，仍须 PIE 验证；用户提供的装备事件截图不含宏内部，未修改或推断其内部过渡实现。基础动画仍须提供兼容骨架、层接口和有效 EquippedAnimSet；该保底不解决能力授予、弹药、输入或其他系统主动换层的通用优先级。
+
+## 清单通知与授予顺序
+
+- Inventory 权威增删/扣减与 FastArray 客户端通知共用 StackChanged 消息。条目以 NotifiedInstance/LastObservedCount 去重，PostReplicatedReceive 补发已解析的晚到子对象；原生 FastArray/FRepLayout 引用追踪保留。批量消耗先完成全部扣减，再发送该批消息。
+- EquipItem 接受 InInstigator，并在授予 AbilitySet、生成表现和 NotifyEquipped 前写入；QuickBar 传槽内 Item。槽增删/选中入口保留权威守卫，反向首次切槽从末槽开始。
+- FIMGAbilitySet_GrantedHandles 的属性引用为弱引用；TakeFromAbilitySystem 先移走并清空本方句柄，再执行 GAS 清理，允许同步回调重入。

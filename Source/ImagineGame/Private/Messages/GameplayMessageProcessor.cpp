@@ -20,10 +20,9 @@ void UGameplayMessageProcessor::EndPlay(const EEndPlayReason::Type EndPlayReason
 	StopListening();
 
 	// Remove any listener handles
-	UGameplayMessageSubsystem& MessageSubsystem = UGameplayMessageSubsystem::Get(this);
 	for (FGameplayMessageListenerHandle& Handle : ListenerHandles)
 	{
-		MessageSubsystem.UnregisterListener(Handle);
+		Handle.Unregister();
 	}
 	ListenerHandles.Empty();
 }
@@ -44,7 +43,8 @@ void UGameplayMessageProcessor::AddListenerHandle(FGameplayMessageListenerHandle
 
 double UGameplayMessageProcessor::GetServerTime() const
 {
-	if (AGameStateBase* GameState = GetWorld()->GetGameState())
+	const UWorld* World = GetWorld();
+	if (const AGameStateBase* GameState = World ? World->GetGameState() : nullptr)
 	{
 		return GameState->GetServerWorldTimeSeconds();
 	}

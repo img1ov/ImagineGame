@@ -1,9 +1,11 @@
 #include "UI/Frontend/IMGFrontendStateComponent.h"
+#include "GameModes/IMGGameState.h"
 
 #include "CommonGameInstance.h"
 #include "CommonSessionSubsystem.h"
 #include "CommonUserSubsystem.h"
 #include "ControlFlowManager.h"
+#include "Engine/StreamableManager.h"
 #include "GameModes/IMGExperienceManagerComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "NativeGameplayTags.h"
@@ -25,11 +27,14 @@ UIMGFrontendStateComponent::UIMGFrontendStateComponent(const FObjectInitializer&
 
 void UIMGFrontendStateComponent::BeginPlay()
 {
+	bEndingPlay = false;
+	bShouldShowLoadingScreen = true;
 	Super::BeginPlay();
 
 	// Listen for the experience load to complete
 	AGameStateBase* GameState = GetGameStateChecked<AGameStateBase>();
-	UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+	const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+	UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 	check(ExperienceComponent);
 
 	// This delegate is on a component with the same lifetime as this one, so no need to unhook it in 
@@ -38,6 +43,41 @@ void UIMGFrontendStateComponent::BeginPlay()
 
 void UIMGFrontendStateComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bEndingPlay = true;
+	bShouldShowLoadingScreen = false;
+	if (UWorld* World = GetWorld())
+	{
+		if (AIMGGameState* State = World->GetGameState<AIMGGameState>())
+		{
+			if (UIMGExperienceManagerComponent* Experience = State->GetExperienceManagerComponent())
+			{
+				Experience->RemoveExperienceLoadDelegates(this);
+			}
+		}
+		if (UGameInstance* GameInstance = World->GetGameInstance())
+		{
+			if (UCommonUserSubsystem* Users = GameInstance->GetSubsystem<UCommonUserSubsystem>())
+			{
+				Users->OnUserInitializeComplete.RemoveDynamic(this, &ThisClass::OnUserInitialized);
+			}
+			if (UCommonSessionSubsystem* Sessions = GameInstance->GetSubsystem<UCommonSessionSubsystem>())
+			{
+				Sessions->OnJoinSessionCompleteEvent.Remove(OnJoinSessionCompleteEventHandle);
+			}
+		}
+	}
+	OnJoinSessionCompleteEventHandle.Reset();
+	if (PendingScreenLoad)
+	{
+		PendingScreenLoad->CancelHandle();
+		PendingScreenLoad.Reset();
+	}
+	InProgressPressStartScreen.Reset();
+	if (FrontEndFlow)
+	{
+		FrontEndFlow->CancelFlow();
+		FrontEndFlow.Reset();
+	}
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -64,15 +104,18 @@ bool UIMGFrontendStateComponent::ShouldShowLoadingScreen(FString& OutReason) con
 
 void UIMGFrontendStateComponent::OnExperienceLoaded(const UIMGExperienceDefinition* Experience)
 {
+	if (bEndingPlay || FrontEndFlow)
+	{
+		return;
+	}
 	FControlFlow& Flow = FControlFlowStatics::Create(this, TEXT("FrontendFlow"))
 		.QueueStep(TEXT("Wait For User Initialization"), this, &ThisClass::FlowStep_WaitForUserInitialization)
 		.QueueStep(TEXT("Try Show Press Start Screen"), this, &ThisClass::FlowStep_TryShowPressStartScreen)
 		.QueueStep(TEXT("Try Join Requested Session"), this, &ThisClass::FlowStep_TryJoinRequestedSession)
 		.QueueStep(TEXT("Try Show Main Screen"), this, &ThisClass::FlowStep_TryShowMainScreen);
 
-	Flow.ExecuteFlow();
-
 	FrontEndFlow = Flow.AsShared();
+	Flow.ExecuteFlow();
 }
 
 void UIMGFrontendStateComponent::FlowStep_WaitForUserInitialization(FControlFlowNodeRef SubFlow)
@@ -108,7 +151,12 @@ void UIMGFrontendStateComponent::FlowStep_WaitForUserInitialization(FControlFlow
 void UIMGFrontendStateComponent::FlowStep_TryShowPressStartScreen(FControlFlowNodeRef SubFlow)
 {
 	const UGameInstance* GameInstance = UGameplayStatics::GetGameInstance(this);
-	UCommonUserSubsystem* UserSubsystem = GameInstance->GetSubsystem<UCommonUserSubsystem>();
+	UCommonUserSubsystem* UserSubsystem = GameInstance ? GameInstance->GetSubsystem<UCommonUserSubsystem>() : nullptr;
+	if (!UserSubsystem)
+	{
+		SubFlow->ContinueFlow();
+		return;
+	}
 
 	// Check to see if the first player is already logged in, if they are, we can skip the press start screen.
 	if (const UCommonUserInfo* FirstUser = UserSubsystem->GetUserInfoForLocalPlayerIndex(0))
@@ -129,7 +177,12 @@ void UIMGFrontendStateComponent::FlowStep_TryShowPressStartScreen(FControlFlowNo
 		// Start the auto login process, this should finish quickly and will use the default input device id
 		InProgressPressStartScreen = SubFlow;
 		UserSubsystem->OnUserInitializeComplete.AddDynamic(this, &UIMGFrontendStateComponent::OnUserInitialized);
-		UserSubsystem->TryToInitializeForLocalPlay(0, FInputDeviceId(), false);
+		if (!UserSubsystem->TryToInitializeForLocalPlay(0, FInputDeviceId(), false))
+		{
+			UserSubsystem->OnUserInitializeComplete.RemoveDynamic(this, &ThisClass::OnUserInitialized);
+			InProgressPressStartScreen.Reset();
+			SubFlow->ContinueFlow();
+		}
 
 		return;
 	}
@@ -139,17 +192,17 @@ void UIMGFrontendStateComponent::FlowStep_TryShowPressStartScreen(FControlFlowNo
 	{
 		constexpr bool bSuspendInputUntilComplete = true;
 		TWeakObjectPtr<UIMGFrontendStateComponent> WeakThis = this;
-		RootLayout->PushWidgetToLayerStackAsync<UCommonActivatableWidget>(FrontendTags::TAG_UI_LAYER_MENU, bSuspendInputUntilComplete, PressStartScreenClass,
+		PendingScreenLoad = RootLayout->PushWidgetToLayerStackAsync<UCommonActivatableWidget>(FrontendTags::TAG_UI_LAYER_MENU, bSuspendInputUntilComplete, PressStartScreenClass,
 			[this, WeakThis, SubFlow](EAsyncWidgetLayerState State, UCommonActivatableWidget* Screen) 
 			{
-				if (WeakThis.IsValid())
+				if (WeakThis.IsValid() && !bEndingPlay)
 				{
 					switch (State)
 					{
 					case EAsyncWidgetLayerState::AfterPush:
 						bShouldShowLoadingScreen = false;
 						Screen->OnDeactivated().AddWeakLambda(this, [this, SubFlow]() {
-							SubFlow->ContinueFlow();
+							if (!bEndingPlay) { SubFlow->ContinueFlow(); }
 						});
 						break;
 					case EAsyncWidgetLayerState::Canceled:
@@ -161,10 +214,19 @@ void UIMGFrontendStateComponent::FlowStep_TryShowPressStartScreen(FControlFlowNo
 			}
 		);
 	}
+	else
+	{
+		bShouldShowLoadingScreen = false;
+		SubFlow->ContinueFlow();
+	}
 }
 
 void UIMGFrontendStateComponent::OnUserInitialized(const UCommonUserInfo* UserInfo, bool bSuccess, FText Error, ECommonUserPrivilege RequestedPrivilege, ECommonUserOnlineContext OnlineContext)
 {
+	if (bEndingPlay)
+	{
+		return;
+	}
 	FControlFlowNodePtr FlowToContinue = InProgressPressStartScreen;
 	UGameInstance* GameInstance = UGameplayStatics::GetGameInstance(this);
 	UCommonUserSubsystem* UserSubsystem = GameInstance->GetSubsystem<UCommonUserSubsystem>();
@@ -190,7 +252,7 @@ void UIMGFrontendStateComponent::OnUserInitialized(const UCommonUserInfo* UserIn
 void UIMGFrontendStateComponent::FlowStep_TryJoinRequestedSession(FControlFlowNodeRef SubFlow)
 {
 	UCommonGameInstance* GameInstance = Cast<UCommonGameInstance>(UGameplayStatics::GetGameInstance(this));
-	if (GameInstance->GetRequestedSession() != nullptr && GameInstance->CanJoinRequestedSession())
+	if (GameInstance && GameInstance->GetRequestedSession() != nullptr && GameInstance->CanJoinRequestedSession())
 	{
 		UCommonSessionSubsystem* SessionSubsystem = GameInstance->GetSubsystem<UCommonSessionSubsystem>();
 		if (ensure(SessionSubsystem))
@@ -229,10 +291,10 @@ void UIMGFrontendStateComponent::FlowStep_TryShowMainScreen(FControlFlowNodeRef 
 	{
 		constexpr bool bSuspendInputUntilComplete = true;
 		TWeakObjectPtr<UIMGFrontendStateComponent> WeakThis = this;
-		RootLayout->PushWidgetToLayerStackAsync<UCommonActivatableWidget>(FrontendTags::TAG_UI_LAYER_MENU, bSuspendInputUntilComplete, MainScreenClass,
+		PendingScreenLoad = RootLayout->PushWidgetToLayerStackAsync<UCommonActivatableWidget>(FrontendTags::TAG_UI_LAYER_MENU, bSuspendInputUntilComplete, MainScreenClass,
 		    [this, WeakThis, SubFlow](EAsyncWidgetLayerState State, UCommonActivatableWidget* Screen)
 		    {
-			    if (WeakThis.IsValid())
+			    if (WeakThis.IsValid() && !bEndingPlay)
 			    {
 				    switch (State)
 				    {
@@ -248,6 +310,11 @@ void UIMGFrontendStateComponent::FlowStep_TryShowMainScreen(FControlFlowNodeRef 
 			    }
 		    }
 		);
+	}
+	else
+	{
+		bShouldShowLoadingScreen = false;
+		SubFlow->ContinueFlow();
 	}
 }
 

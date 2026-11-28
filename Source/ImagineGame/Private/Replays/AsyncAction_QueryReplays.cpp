@@ -19,6 +19,7 @@ UAsyncAction_QueryReplays* UAsyncAction_QueryReplays::QueryReplays(APlayerContro
 	{
 		Action = NewObject<UAsyncAction_QueryReplays>();
 		Action->PlayerController = InPlayerController;
+		Action->RegisterWithGameInstance(InPlayerController);
 	}
 
 	return Action;
@@ -38,6 +39,7 @@ void UAsyncAction_QueryReplays::Activate()
 	else
 	{
 		QueryComplete.Broadcast(ResultList);
+		SetReadyToDestroy();
 	}
 }
 
@@ -54,4 +56,5 @@ void UAsyncAction_QueryReplays::OnEnumerateStreamsComplete(const FEnumerateStrea
 		[](const TObjectPtr<UIMGReplayListEntry>& Data) { return Data->StreamInfo.Timestamp.GetTicks(); }, TGreater<>());
 
 	QueryComplete.Broadcast(ResultList);
+	SetReadyToDestroy();
 }

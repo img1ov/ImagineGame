@@ -57,3 +57,7 @@
 - 已验证：GTA `CameraManager.cpp → FramePropagator::Propagate → NearClipScanner::Update` 在最终输出阶段按开关执行近裁面检查。`ComputeMaxSafeNearClipUsingQuadTest` 按 FOV/宽高比生成近段视锥，用 `phShapeScalingSweptQuad` 检查可用距离，初始相交回退最小近裁距，另有水面与特定视角例外；结果修改 Frame.NearClip，不移动相机，不能替代镜头位置防穿墙。UE 5.8 `CameraTypes.h::FMinimalViewInfo.PerspectiveNearClipPlane` 有每视图入口，`CameraStackTypes.cpp` 的投影计算消费该值；IMG 当前由 CameraComponent 在最终输出阶段直接设置该每视图值。标准 FCollisionShape 仅 Line/Box/Sphere/Capsule，GTA 变截面 Quad 检测不能直接换名使用，若采用分段 Box/多探针等近似须明确覆盖和性能边界。
 - 已验证的其他参考：LookAheadHelper 按目标前向速度、包围半径、正反向配置算偏移，并以弹簧平滑倍率，已找到 CinematicCamMan/Mounted 等消费者，不认定普通 FollowPed 统一使用；SpringMount 按宿主挂点加速度驱动俯仰/侧倾，已找到 CinematicMounted 消费者；CatchUpHelper 在 ThirdPerson 接合旧画面与当前轨道，按时间或移动距离消退，CameraCut/无效来源可终止。它们分别是构图、车辆惯性和切镜策略，均不是解决当前 Traversal 碰撞的先决条件。
 - 已确认迁入差异：UE Sphere Sweep/胶囊 Overlap 与保守 Box 切片重建检测意图，不保证与 RAGE 的 ShapeTest、polyhedral/BVH、逐面材质标志或变截面 Quad 数值等价。近裁面继续采用本工程 Camera 响应/显式忽略合同，而 GTA NearClipScanner 另有 visible ped、物理类型和逐面过滤。IMG 在世界起点无效时加入有限 MTD/已验证候选恢复，PushBeyond 外侧以小球/净空限幅而非直接复制实体 bound 半径扣减，最终小球约束半径回补；GTA 搜索6次及路径最多6次只是候选默认预算，实际成本另含起点、本体、实体和过滤检查，性能仍须运行观察。Camera 源码注释只描述本工程职责/算法/边界，参考项目和移植说明集中在 AGENTS。
+
+## 求解阶段
+
+- IMGCameraCollision.cpp 的匿名 FSolveContext 仅承载一次 Solve 的输入、状态引用及中间值；顺序为安全原点/根点、遮挡与轨道搜索、轨道距离弹簧、裁剪与越障、半径回拉、最终安全位置。公共输入/输出合同和碰撞执行职责保持在 Camera 模块。

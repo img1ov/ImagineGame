@@ -28,6 +28,7 @@ UIMGContextEffectComponent::UIMGContextEffectComponent()
 // Called when the game starts
 void UIMGContextEffectComponent::BeginPlay()
 {
+	bEndingPlay = false;
 	Super::BeginPlay();
 
 	// ...
@@ -46,6 +47,7 @@ void UIMGContextEffectComponent::BeginPlay()
 
 void UIMGContextEffectComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bEndingPlay = true;
 	// On End PLay, remove unnecessary context effects pairings
 	if (const UWorld* World = GetWorld())
 	{
@@ -55,6 +57,16 @@ void UIMGContextEffectComponent::EndPlay(const EEndPlayReason::Type EndPlayReaso
 		}
 	}
 
+	for (UAudioComponent* Component : ActiveAudioComponents)
+	{
+		if (IsValid(Component)) { Component->Stop(); }
+	}
+	for (UNiagaraComponent* Component : ActiveNiagaraComponents)
+	{
+		if (IsValid(Component)) { Component->DeactivateImmediate(); }
+	}
+	ActiveAudioComponents.Reset();
+	ActiveNiagaraComponents.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -64,6 +76,10 @@ void UIMGContextEffectComponent::AnimMotionEffect_Implementation(const FName Bon
 	const bool bHitSuccess, const FHitResult HitResult, FGameplayTagContainer Contexts,
 	FVector VFXScale, float AudioVolume, float AudioPitch)
 {
+	if (bEndingPlay || IsBeingDestroyed() || IsNetMode(NM_DedicatedServer))
+	{
+		return;
+	}
 	// Prep Components
 	TArray<UAudioComponent*> AudioComponentsToAdd;
 	TArray<UNiagaraComponent*> NiagaraComponentsToAdd;
@@ -103,7 +119,7 @@ void UIMGContextEffectComponent::AnimMotionEffect_Implementation(const FName Bon
 	// Cycle through Active Audio Components and cache
 	for (UAudioComponent* ActiveAudioComponent : ActiveAudioComponents)
 	{
-		if (ActiveAudioComponent)
+		if (IsValid(ActiveAudioComponent) && ActiveAudioComponent->IsPlaying())
 		{
 			AudioComponentsToAdd.Add(ActiveAudioComponent);
 		}
@@ -112,7 +128,7 @@ void UIMGContextEffectComponent::AnimMotionEffect_Implementation(const FName Bon
 	// Cycle through Active Niagara Components and cache
 	for (UNiagaraComponent* ActiveNiagaraComponent : ActiveNiagaraComponents)
 	{
-		if (ActiveNiagaraComponent)
+		if (IsValid(ActiveNiagaraComponent) && !ActiveNiagaraComponent->IsComplete())
 		{
 			NiagaraComponentsToAdd.Add(ActiveNiagaraComponent);
 		}

@@ -39,6 +39,8 @@ void UIMGSafeZoneEditor::NativeOnActivated()
 
 	SSafeZone::SetGlobalSafeZoneScale(UIMGSettingsLocal::Get()->GetSafeZone());
 
+	Button_Done->OnClicked().RemoveAll(this);
+	Button_Back->OnClicked().RemoveAll(this);
 	Button_Done->OnClicked().AddUObject(this, &UIMGSafeZoneEditor::HandleDoneClicked);
 
 	Button_Back->SetVisibility((bCanCancel)? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
@@ -48,8 +50,17 @@ void UIMGSafeZoneEditor::NativeOnActivated()
 	}
 }
 
+void UIMGSafeZoneEditor::NativeOnDeactivated()
+{
+	Button_Done->OnClicked().RemoveAll(this);
+	Button_Back->OnClicked().RemoveAll(this);
+	SSafeZone::SetGlobalSafeZoneScale(UIMGSettingsLocal::Get()->GetSafeZone());
+	Super::NativeOnDeactivated();
+}
+
 bool UIMGSafeZoneEditor::ExecuteActionForSetting_Implementation(FGameplayTag ActionTag, UGameSetting* InSetting)
 {
+	ValueSetting.Reset();
 	TArray<UGameSetting*> ChildSettings = InSetting ? InSetting->GetChildSettings() : TArray<UGameSetting*>();
 	if (ChildSettings.Num() > 0 && ChildSettings[0])
 	{

@@ -17,6 +17,8 @@ void SHitMarkerConfirmationWidget::Construct(const FArguments& InArgs, const FLo
 	ColorAndOpacity = InArgs._ColorAndOpacity;
 
 	MyContext = InContext;
+	const float Duration = InArgs._HitNotifyDuration.Get();
+	HitNotifyDuration = FMath::IsFinite(Duration) ? FMath::Max(Duration, UE_SMALL_NUMBER) : 0.4f;
 }
 
 int32 SHitMarkerConfirmationWidget::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
@@ -30,14 +32,10 @@ int32 SHitMarkerConfirmationWidget::OnPaint(const FPaintArgs& Args, const FGeome
 	if (bDrawMarkers)
 	{
 		// Check if we should use screen-space damage location hit notifies
-		TArray<FIMGScreenSpaceHitLocation> LastWeaponDamageScreenLocations;
-		if (APlayerController* PC = MyContext.IsInitialized() ? MyContext.GetPlayerController() : nullptr)
-		{
-			if (UIMGWeaponStateComponent* WeaponStateComponent = PC->FindComponentByClass<UIMGWeaponStateComponent>())
-			{
-				WeaponStateComponent->GetLastWeaponDamageScreenLocations(/*out*/ LastWeaponDamageScreenLocations);
-			}
-		}
+		const TArray<FIMGScreenSpaceHitLocation> EmptyLocations;
+		const UIMGWeaponStateComponent* WeaponState = CachedWeaponState.Get();
+		const TArray<FIMGScreenSpaceHitLocation>& LastWeaponDamageScreenLocations = WeaponState
+			? WeaponState->GetLastWeaponDamageScreenLocations() : EmptyLocations;
 
 		if ((LastWeaponDamageScreenLocations.Num() > 0) && (PerHitMarkerImage != nullptr))
 		{
@@ -88,16 +86,22 @@ FVector2D SHitMarkerConfirmationWidget::ComputeDesiredSize(float) const
 void SHitMarkerConfirmationWidget::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
 	HitNotifyOpacity = 0.0f;
-
-	if (APlayerController* PC = MyContext.IsInitialized() ? MyContext.GetPlayerController() : nullptr)
+	APlayerController* Controller = MyContext.IsInitialized() ? MyContext.GetPlayerController() : nullptr;
+	if (CachedController.Get() != Controller)
 	{
-		if (UIMGWeaponStateComponent* DamageMarkerComponent = PC->FindComponentByClass<UIMGWeaponStateComponent>())
+		CachedController = Controller;
+		CachedWeaponState.Reset();
+	}
+	if (Controller && !CachedWeaponState.IsValid())
+	{
+		CachedWeaponState = Controller->FindComponentByClass<UIMGWeaponStateComponent>();
+	}
+	if (UIMGWeaponStateComponent* WeaponState = CachedWeaponState.Get())
+	{
+		const double Elapsed = WeaponState->GetTimeSinceLastHitNotification();
+		if (Elapsed < HitNotifyDuration)
 		{
-			const double TimeSinceLastHitNotification = DamageMarkerComponent->GetTimeSinceLastHitNotification();
-			if (TimeSinceLastHitNotification < HitNotifyDuration)
-			{
-				HitNotifyOpacity = FMath::Clamp(1.0f - (float)(TimeSinceLastHitNotification / HitNotifyDuration), 0.0f, 1.0f);
-			}
+			HitNotifyOpacity = FMath::Clamp(1.f - static_cast<float>(Elapsed / HitNotifyDuration), 0.f, 1.f);
 		}
 	}
 }

@@ -26,10 +26,26 @@ UIMGWeaponStateComponent::UIMGWeaponStateComponent(const FObjectInitializer& Obj
 void UIMGWeaponStateComponent::TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	RefreshPawn();
+	if (const UWorld* World = GetWorld())
+	{
+		UnconfirmedServerSideHitMarkers.RemoveAll([World](const FIMGServerSideHitMarkerBatch& Batch)
+		{
+			return World->GetTimeSeconds() - Batch.CreatedTime > 5.0;
+		});
+	}
 
 	if (APawn* Pawn = GetPawn<APawn>())
 	{
-		if (UIMGEquipmentManagerComponent* EquipmentManager = Pawn->FindComponentByClass<UIMGEquipmentManagerComponent>())
+		if (!Pawn->HasAuthority() && !Pawn->IsLocallyControlled())
+		{
+			return;
+		}
+		if (!CachedEquipmentManager.IsValid())
+		{
+			CachedEquipmentManager = Pawn->FindComponentByClass<UIMGEquipmentManagerComponent>();
+		}
+		if (UIMGEquipmentManagerComponent* EquipmentManager = CachedEquipmentManager.Get())
 		{
 			if (UIMGRangedWeaponInstance* CurrentWeapon = Cast<UIMGRangedWeaponInstance>(EquipmentManager->GetFirstInstanceOfType(UIMGRangedWeaponInstance::StaticClass())))
 			{
@@ -37,6 +53,27 @@ void UIMGWeaponStateComponent::TickComponent(float DeltaTime, enum ELevelTick Ti
 			}
 		}
 	}
+}
+
+void UIMGWeaponStateComponent::RefreshPawn()
+{
+	const TWeakObjectPtr<APawn> Pawn = GetPawn<APawn>();
+	if (!ObservedPawn.HasSameIndexAndSerialNumber(Pawn))
+	{
+		ObservedPawn = Pawn;
+		CachedEquipmentManager.Reset();
+		UnconfirmedServerSideHitMarkers.Reset();
+		LastWeaponDamageScreenLocations.Reset();
+		LastWeaponDamageInstigatedTime = -1.0e10;
+	}
+}
+
+int32 UIMGWeaponStateComponent::AllocateHitMarkerBatchId()
+{
+	RefreshPawn();
+	const int32 BatchId = NextHitMarkerBatchId;
+	NextHitMarkerBatchId = NextHitMarkerBatchId == MAX_int32 ? 0 : NextHitMarkerBatchId + 1;
+	return BatchId;
 }
 
 bool UIMGWeaponStateComponent::ShouldShowHitAsSuccess(const FHitResult& Hit) const
@@ -61,22 +98,21 @@ bool UIMGWeaponStateComponent::ShouldUpdateDamageInstigatedTime(const FGameplayE
 	return EffectContext.GetEffectCauser() != nullptr;
 }
 
-void UIMGWeaponStateComponent::ClientConfirmTargetData_Implementation(uint16 UniqueId, bool bSuccess, const TArray<uint8>& HitReplaces)
+void UIMGWeaponStateComponent::ClientConfirmTargetData_Implementation(int32 UniqueId, bool bSuccess, const TArray<uint8>& HitReplaces)
 {
 	for (int i = 0; i < UnconfirmedServerSideHitMarkers.Num(); i++)
 	{
 		FIMGServerSideHitMarkerBatch& Batch = UnconfirmedServerSideHitMarkers[i];
 		if (Batch.UniqueId == UniqueId)
 		{
-			if (bSuccess && (HitReplaces.Num() != Batch.Markers.Num()))
+			if (bSuccess)
 			{
 				UWorld* World = GetWorld();
 				bool bFoundShowAsSuccessHit = false;
 
-				int32 HitLocationIndex = 0;
 				for (const FIMGScreenSpaceHitLocation& Entry : Batch.Markers)
 				{
-					if (!HitReplaces.Contains(HitLocationIndex) && Entry.bShowAsSuccess)
+					if (!HitReplaces.Contains(Entry.TargetDataIndex) && Entry.bShowAsSuccess)
 					{
 						// Only need to do this once
 						if (!bFoundShowAsSuccessHit)
@@ -88,7 +124,6 @@ void UIMGWeaponStateComponent::ClientConfirmTargetData_Implementation(uint16 Uni
 
 						LastWeaponDamageScreenLocations.Add(Entry);
 					}
-					++HitLocationIndex;
 				}
 			}
 
@@ -98,19 +133,26 @@ void UIMGWeaponStateComponent::ClientConfirmTargetData_Implementation(uint16 Uni
 	}
 }
 
-void UIMGWeaponStateComponent::AddUnconfirmedServerSideHitMarkers(const FGameplayAbilityTargetDataHandle& InTargetData, const TArray<FHitResult>& FoundHits)
+void UIMGWeaponStateComponent::AddUnconfirmedServerSideHitMarkers(int32 BatchId, const TArray<FHitResult>& FoundHits)
 {
-	FIMGServerSideHitMarkerBatch& NewUnconfirmedHitMarker = UnconfirmedServerSideHitMarkers.Emplace_GetRef(InTargetData.UniqueId);
+	if (!GetWorld())
+	{
+		return;
+	}
+	FIMGServerSideHitMarkerBatch& NewUnconfirmedHitMarker = UnconfirmedServerSideHitMarkers.Emplace_GetRef(BatchId);
+	NewUnconfirmedHitMarker.CreatedTime = GetWorld()->GetTimeSeconds();
 
 	if (APlayerController* OwnerPC = GetController<APlayerController>())
 	{
-		for (const FHitResult& Hit : FoundHits)
+		for (int32 Index = 0; Index < FoundHits.Num(); ++Index)
 		{
+			const FHitResult& Hit = FoundHits[Index];
 			FVector2D HitScreenLocation;
 			if (UGameplayStatics::ProjectWorldToScreen(OwnerPC, Hit.Location, /*out*/ HitScreenLocation, /*bPlayerViewportRelative=*/ false))
 			{
 				FIMGScreenSpaceHitLocation& Entry = NewUnconfirmedHitMarker.Markers.AddDefaulted_GetRef();
 				Entry.Location = HitScreenLocation;
+				Entry.TargetDataIndex = Index;
 				Entry.bShowAsSuccess = ShouldShowHitAsSuccess(Hit);
 
 				// Determine the hit zone
@@ -143,6 +185,10 @@ void UIMGWeaponStateComponent::ActuallyUpdateDamageInstigatedTime()
 {
 	// If our LastWeaponDamageInstigatedTime was not very recent, clear our LastWeaponDamageScreenLocations array
 	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
 	if (World->GetTimeSeconds() - LastWeaponDamageInstigatedTime > 0.1)
 	{
 		LastWeaponDamageScreenLocations.Reset();
@@ -153,6 +199,6 @@ void UIMGWeaponStateComponent::ActuallyUpdateDamageInstigatedTime()
 double UIMGWeaponStateComponent::GetTimeSinceLastHitNotification() const
 {
 	UWorld* World = GetWorld();
-	return World->TimeSince(LastWeaponDamageInstigatedTime);
+	return World ? World->TimeSince(LastWeaponDamageInstigatedTime) : TNumericLimits<double>::Max();
 }
 

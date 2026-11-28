@@ -93,6 +93,7 @@ bool FSharedRepMovement::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool
 	RepMovement.NetSerialize(Ar, Map, bOutSuccess);
 	Ar << RepMovementMode;
 	Ar << bProxyIsJumpForceApplied;
+	static_assert(static_cast<uint8>(EIMGStance::Crawl) < (1u << 2));
 	uint8 PackedStance = static_cast<uint8>(Stance);
 	Ar.SerializeBits(&PackedStance, 2);
 	if (Ar.IsLoading())
@@ -119,6 +120,7 @@ bool FSharedRepMovement::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool
 		RepTimeStamp = 0.f;
 	}
 
+	bOutSuccess &= !Ar.IsError();
 	return true;
 }
 
@@ -353,12 +355,18 @@ void AIMGCharacter::PreReplication(IRepChangedPropertyTracker& ChangedPropertyTr
 		// Compress Acceleration: XY components as direction + magnitude, Z component as direct value
 		const double MaxAccel = MovementComponent->MaxAcceleration;
 		const FVector CurrentAccel = MovementComponent->GetCurrentAcceleration();
+		if (!FMath::IsFinite(MaxAccel) || MaxAccel <= UE_DOUBLE_SMALL_NUMBER || CurrentAccel.ContainsNaN())
+		{
+			ReplicatedAcceleration = {};
+			return;
+		}
 		double AccelXYRadians, AccelXYMagnitude;
 		FMath::CartesianToPolar(CurrentAccel.X, CurrentAccel.Y, AccelXYMagnitude, AccelXYRadians);
 
-		ReplicatedAcceleration.AccelXYRadians   = FMath::FloorToInt((AccelXYRadians / TWO_PI) * 255.0);     // [0, 2PI] -> [0, 255]
-		ReplicatedAcceleration.AccelXYMagnitude = FMath::FloorToInt((AccelXYMagnitude / MaxAccel) * 255.0);	// [0, MaxAccel] -> [0, 255]
-		ReplicatedAcceleration.AccelZ           = FMath::FloorToInt((CurrentAccel.Z / MaxAccel) * 127.0);   // [-MaxAccel, MaxAccel] -> [-127, 127]
+		const double WrappedRadians = FMath::Fmod(AccelXYRadians + TWO_PI, TWO_PI);
+		ReplicatedAcceleration.AccelXYRadians = FMath::Clamp(FMath::RoundToInt(WrappedRadians / TWO_PI * 255.0), 0, 255);
+		ReplicatedAcceleration.AccelXYMagnitude = FMath::Clamp(FMath::RoundToInt(AccelXYMagnitude / MaxAccel * 255.0), 0, 255);
+		ReplicatedAcceleration.AccelZ = FMath::Clamp(FMath::RoundToInt(CurrentAccel.Z / MaxAccel * 127.0), -127, 127);
 	}
 }
 
@@ -554,7 +562,17 @@ void AIMGCharacter::InitializeGameplayTags()
 
 void AIMGCharacter::FellOutOfWorld(const class UDamageType& dmgType)
 {
-	//HealthComponent->DamageSelfDestruct(/*bFellOutOfWorld=*/ true);
+	if (HasAuthority() && IsValid(HealthComponent))
+	{
+		if (!HealthComponent->IsDeadOrDying() && HealthComponent->GetHealth() > 0.f)
+		{
+			HealthComponent->DamageSelfDestruct(/*bFellOutOfWorld=*/ true);
+		}
+		if (IsActorBeingDestroyed() || HealthComponent->IsDeadOrDying())
+		{
+			return;
+		}
+	}
 	Super::FellOutOfWorld(dmgType);
 }
 
@@ -748,7 +766,8 @@ bool AIMGCharacter::CanJumpInternal_Implementation() const
 
 void AIMGCharacter::OnRep_ReplicatedMovement()
 {
-	if (GetLocalRole() == ROLE_SimulatedProxy && GetIMGMovementComponent()->HasRagdollNetworkMovementMode())
+	const UIMGCharacterMovementComponent* Movement = GetIMGMovementComponent();
+	if (GetLocalRole() == ROLE_SimulatedProxy && Movement && Movement->HasRagdollNetworkMovementMode())
 	{
 		// External animation must not suppress the authoritative ragdoll capsule stream.
 		AActor::OnRep_ReplicatedMovement();

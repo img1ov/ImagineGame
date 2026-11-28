@@ -164,10 +164,6 @@ void UIMGEquipmentInstance::OnRep_Instigator()
 
 TArray<AActor*> UIMGEquipmentInstance::GetSpawnedActors() const
 {
-	if (LocalActorConfigurations.IsEmpty())
-	{
-		return SpawnedActors;
-	}
 	TArray<AActor*> Result;
 	for (AActor* Actor : SpawnedActors)
 	{
@@ -176,8 +172,9 @@ TArray<AActor*> UIMGEquipmentInstance::GetSpawnedActors() const
 			Result.Add(Actor);
 		}
 	}
-	for (AActor* Actor : LocalSpawnedActors)
+	for (const auto& Slot : LocalActorSlots)
 	{
+		AActor* Actor = Slot.Actor;
 		if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
 		{
 			Result.Add(Actor);
@@ -202,11 +199,10 @@ void UIMGEquipmentInstance::NotifyEquipped(TSubclassOf<UIMGEquipmentDefinition> 
 		{
 			if (Info.bUsePartAttachment)
 			{
-				LocalActorConfigurations.Add(Info);
+				LocalActorSlots.AddDefaulted_GetRef().Configuration = Info;
 			}
 		}
-		LocalSpawnedActors.SetNum(LocalActorConfigurations.Num());
-		bObservingAttachments = !LocalActorConfigurations.IsEmpty();
+		bObservingAttachments = !LocalActorSlots.IsEmpty();
 		if (bObservingAttachments)
 		{
 			Pawn->OnEndPlay.AddUniqueDynamic(this, &ThisClass::HandleAttachmentPawnEndPlay);
@@ -253,7 +249,7 @@ void UIMGEquipmentInstance::NotifyUnequipped()
 		OnUnequipped();
 	}
 	DestroyLocalActors();
-	LocalActorConfigurations.Reset();
+	LocalActorSlots.Reset();
 }
 
 void UIMGEquipmentInstance::RefreshEquipmentActorAttachments()
@@ -288,7 +284,10 @@ void UIMGEquipmentInstance::StopAttachmentObservation()
 	}
 	AttachmentHealth.Reset();
 	ClearAttachmentTargetObservers();
-	WarnedAttachmentEntries.Reset();
+	for (auto& Slot : LocalActorSlots)
+	{
+		Slot.bWarned = false;
+	}
 }
 
 void UIMGEquipmentInstance::ClearAttachmentTargetObservers()
@@ -311,19 +310,22 @@ void UIMGEquipmentInstance::ClearAttachmentTargetObservers()
 	ObservedAttachmentMeshes.Reset();
 }
 
+FIMGLocalEquipmentActorSlot* UIMGEquipmentInstance::FindLocalActorSlot(AActor* Actor)
+{
+	return LocalActorSlots.FindByPredicate([Actor](const FIMGLocalEquipmentActorSlot& Slot) { return Slot.Actor == Actor; });
+}
+
 void UIMGEquipmentInstance::DestroyLocalActors()
 {
-	TArray<TObjectPtr<AActor>> ActorsToDestroy = MoveTemp(LocalSpawnedActors);
-	const auto TickTargets = MoveTemp(AttachmentTickTargets);
-	ActorsHiddenForAttachment.Reset();
+	const auto SlotsToDestroy = MoveTemp(LocalActorSlots);
 	bLocalActorsChanged = false;
-	for (AActor* Actor : ActorsToDestroy)
+	for (const auto& Slot : SlotsToDestroy)
 	{
-		if (IsValid(Actor))
+		if (AActor* Actor = Slot.Actor; IsValid(Actor))
 		{
-			if (const TWeakObjectPtr<USceneComponent>* Target = TickTargets.Find(Actor); Target && Target->IsValid())
+			if (USceneComponent* Target = Slot.TickTarget.Get())
 			{
-				Actor->RemoveTickPrerequisiteComponent(Target->Get());
+				Actor->RemoveTickPrerequisiteComponent(Target);
 			}
 			Actor->Destroy();
 		}
@@ -332,17 +334,23 @@ void UIMGEquipmentInstance::DestroyLocalActors()
 
 void UIMGEquipmentInstance::SetLocalActorWaiting(AActor* Actor, bool bWaiting)
 {
+	FIMGLocalEquipmentActorSlot* Slot = FindLocalActorSlot(Actor);
+	if (!Slot)
+	{
+		return;
+	}
 	if (bWaiting)
 	{
-		if (const TWeakObjectPtr<USceneComponent>* Target = AttachmentTickTargets.Find(Actor); Target && Target->IsValid())
+		if (USceneComponent* Target = Slot->TickTarget.Get())
 		{
-			Actor->RemoveTickPrerequisiteComponent(Target->Get());
+			Actor->RemoveTickPrerequisiteComponent(Target);
 		}
-		bLocalActorsChanged |= AttachmentTickTargets.Remove(Actor) > 0;
+		bLocalActorsChanged |= !Slot->TickTarget.IsExplicitlyNull();
+		Slot->TickTarget.Reset();
 		if (!Actor->IsHidden())
 		{
 			const uint32 Generation = AttachmentGeneration;
-			ActorsHiddenForAttachment.Add(Actor);
+			Slot->bHiddenForAttachment = true;
 			Actor->SetActorHiddenInGame(true);
 			if (AttachmentGeneration != Generation || !IsValid(Actor) || Actor->IsActorBeingDestroyed())
 			{
@@ -355,8 +363,9 @@ void UIMGEquipmentInstance::SetLocalActorWaiting(AActor* Actor, bool bWaiting)
 			Actor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
 		}
 	}
-	else if (ActorsHiddenForAttachment.Remove(Actor))
+	else if (Slot->bHiddenForAttachment)
 	{
+		Slot->bHiddenForAttachment = false;
 		Actor->SetActorHiddenInGame(false);
 	}
 }
@@ -453,11 +462,17 @@ bool UIMGEquipmentInstance::TryAttachLocalActor(AActor* Actor, TWeakObjectPtr<US
 		return true;
 	}
 
-	if (const TWeakObjectPtr<USceneComponent>* Previous = AttachmentTickTargets.Find(Actor); Previous && Previous->IsValid())
+	FIMGLocalEquipmentActorSlot* Slot = FindLocalActorSlot(Actor);
+	if (!Slot)
 	{
-		Actor->RemoveTickPrerequisiteComponent(Previous->Get());
+		return false;
 	}
-	bLocalActorsChanged |= AttachmentTickTargets.Remove(Actor) > 0;
+	if (USceneComponent* Previous = Slot->TickTarget.Get())
+	{
+		Actor->RemoveTickPrerequisiteComponent(Previous);
+	}
+	bLocalActorsChanged |= !Slot->TickTarget.IsExplicitlyNull();
+	Slot->TickTarget.Reset();
 
 	const auto CanCompleteAttachment = [this, Generation, Revision, Actor, SelectedTarget]()
 	{
@@ -482,8 +497,131 @@ bool UIMGEquipmentInstance::TryAttachLocalActor(AActor* Actor, TWeakObjectPtr<US
 	}
 
 	Actor->AddTickPrerequisiteComponent(Target);
-	AttachmentTickTargets.Add(Actor, Target);
+	Slot = FindLocalActorSlot(Actor);
+	if (!Slot)
+	{
+		return false;
+	}
+	Slot->TickTarget = Target;
 	bLocalActorsChanged = true;
+	return true;
+}
+
+bool UIMGEquipmentInstance::RefreshLocalActor(int32 Index, const ACharacter* Character, const TArray<AActor*>& PartActors,
+	uint32 Generation, uint32 Revision)
+{
+	APawn* Pawn = GetPawn();
+	if (!GetWorld() || !IsValid(Pawn) || !CanRefreshAttachments(Generation) || !LocalActorSlots.IsValidIndex(Index))
+	{
+		return false;
+	}
+	const FIMGEquipmentActorToSpawn Info = LocalActorSlots[Index].Configuration;
+	const FIMGEquipmentPartAttachment& PartAttachment = Info.PartAttachment;
+	int32 MatchingParts = 0;
+	int32 MeshCount = 0;
+	int32 TaggedMeshCount = 0;
+	USkeletalMeshComponent* Target = ResolveLocalAttachmentTarget(PartAttachment, Character, PartActors, MatchingParts, MeshCount, TaggedMeshCount);
+	if (!CanRefreshAttachments(Generation))
+	{
+		return false;
+	}
+	const TWeakObjectPtr<USkeletalMeshComponent> ChosenMesh = Target;
+	if (Target && (!Target->IsRegistered() || !Target->GetSkinnedAsset() ||
+		(!Info.AttachSocket.IsNone() && !Target->DoesSocketExist(Info.AttachSocket))))
+	{
+		Target = nullptr;
+	}
+	AActor* Actor = LocalActorSlots[Index].Actor;
+	const TWeakObjectPtr<USkeletalMeshComponent> SelectedTarget = Target;
+	if ((!IsValid(Actor) || Actor->IsActorBeingDestroyed()) && Info.ActorToSpawn)
+	{
+		Actor = GetWorld()->SpawnActorDeferred<AActor>(Info.ActorToSpawn, Pawn->GetActorTransform(), Pawn, Pawn,
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
+		{
+			if (CanRefreshAttachments(Generation))
+			{
+				Actor->SetReplicates(false);
+				Actor->SetActorEnableCollision(false);
+			}
+			if (!CanRefreshAttachments(Generation))
+			{
+				if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
+				{
+					Actor->Destroy();
+				}
+				return false;
+			}
+			if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
+			{
+				LocalActorSlots[Index].Actor = nullptr;
+				return true;
+			}
+			LocalActorSlots[Index].Actor = Actor;
+			Actor->FinishSpawning(Pawn->GetActorTransform());
+			if (!bEquipmentActive || AttachmentGeneration != Generation)
+			{
+				return false;
+			}
+			if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
+			{
+				LocalActorSlots[Index].Actor = nullptr;
+				return true;
+			}
+			// Construction scripts must not turn a local representation into a network/gameplay actor.
+			Actor->SetReplicates(false);
+			Actor->SetActorEnableCollision(false);
+			if (!bEquipmentActive || AttachmentGeneration != Generation)
+			{
+				return false;
+			}
+			if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
+			{
+				LocalActorSlots[Index].Actor = nullptr;
+				return true;
+			}
+			if (!bObservingAttachments)
+			{
+				SetLocalActorWaiting(Actor, true);
+				return false;
+			}
+			bLocalActorsChanged = true;
+		}
+	}
+	bool bAttached = false;
+	if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
+	{
+		bAttached = TryAttachLocalActor(Actor, SelectedTarget, Info, Generation, Revision);
+		if (!CanRefreshAttachments(Generation))
+		{
+			return false;
+		}
+		if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
+		{
+			SetLocalActorWaiting(Actor, !bAttached);
+			if (!CanRefreshAttachments(Generation))
+			{
+				return false;
+			}
+		}
+		if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
+		{
+			LocalActorSlots[Index].Actor = nullptr;
+			bLocalActorsChanged = true;
+			return true;
+		}
+	}
+	if (!bAttached && !LocalActorSlots[Index].bWarned)
+	{
+		LocalActorSlots[Index].bWarned = true;
+		UE_LOG(LogIMG, Warning, TEXT("Equipment %s: Part presentation is waiting or misconfigured (Class=%s Tag=%s ComponentTag=%s Socket=%s Parts=%d Meshes=%d TaggedMeshes=%d ChosenMesh=%s Actor=%s). Check Part GameplayTags, mesh/socket availability, fallback mesh visibility and actor attachment."),
+			*GetPathName(), *GetNameSafe(Info.ActorToSpawn), *PartAttachment.PartTag.ToString(), *PartAttachment.ComponentTag.ToString(),
+			*Info.AttachSocket.ToString(), MatchingParts, MeshCount, TaggedMeshCount, *GetNameSafe(ChosenMesh.Get()), *GetNameSafe(Actor));
+	}
+	else if (bAttached)
+	{
+		LocalActorSlots[Index].bWarned = false;
+	}
 	return true;
 }
 
@@ -546,116 +684,14 @@ void UIMGEquipmentInstance::RefreshLocalActors()
 	ClearAttachmentTargetObservers();
 	const ACharacter* Character = Cast<ACharacter>(Pawn);
 	const TArray<AActor*> PartActors = Parts ? Parts->GetCharacterPartActors() : TArray<AActor*>();
-	for (int32 Index = 0; Index < LocalActorConfigurations.Num(); ++Index)
+	for (int32 Index = 0; Index < LocalActorSlots.Num(); ++Index)
 	{
-		const FIMGEquipmentActorToSpawn Info = LocalActorConfigurations[Index];
-		const FIMGEquipmentPartAttachment& PartAttachment = Info.PartAttachment;
-		int32 MatchingParts = 0;
-		int32 MeshCount = 0;
-		int32 TaggedMeshCount = 0;
-		USkeletalMeshComponent* Target = ResolveLocalAttachmentTarget(PartAttachment, Character, PartActors, MatchingParts, MeshCount, TaggedMeshCount);
-		if (!CanRefreshAttachments(Generation))
+		if (!RefreshLocalActor(Index, Character, PartActors, Generation, Revision))
 		{
 			return;
 		}
-		const TWeakObjectPtr<USkeletalMeshComponent> ChosenMesh = Target;
-		if (Target && (!Target->IsRegistered() || !Target->GetSkinnedAsset() ||
-			(!Info.AttachSocket.IsNone() && !Target->DoesSocketExist(Info.AttachSocket))))
-		{
-			Target = nullptr;
-		}
-		AActor* Actor = LocalSpawnedActors[Index];
-		const TWeakObjectPtr<USkeletalMeshComponent> SelectedTarget = Target;
-		if ((!IsValid(Actor) || Actor->IsActorBeingDestroyed()) && Info.ActorToSpawn)
-		{
-			Actor = GetWorld()->SpawnActorDeferred<AActor>(Info.ActorToSpawn, Pawn->GetActorTransform(), Pawn, Pawn,
-				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-			if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
-			{
-				if (CanRefreshAttachments(Generation))
-				{
-					Actor->SetReplicates(false);
-					Actor->SetActorEnableCollision(false);
-				}
-				if (!CanRefreshAttachments(Generation))
-				{
-					if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
-					{
-						Actor->Destroy();
-					}
-					return;
-				}
-				if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
-				{
-					LocalSpawnedActors[Index] = nullptr;
-					continue;
-				}
-				LocalSpawnedActors[Index] = Actor;
-				Actor->FinishSpawning(Pawn->GetActorTransform());
-				if (!bEquipmentActive || AttachmentGeneration != Generation)
-				{
-					return;
-				}
-				if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
-				{
-					LocalSpawnedActors[Index] = nullptr;
-					continue;
-				}
-				// Construction scripts must not turn a local representation into a network/gameplay actor.
-				Actor->SetReplicates(false);
-				Actor->SetActorEnableCollision(false);
-				if (!bEquipmentActive || AttachmentGeneration != Generation)
-				{
-					return;
-				}
-				if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
-				{
-					LocalSpawnedActors[Index] = nullptr;
-					continue;
-				}
-				if (!bObservingAttachments)
-				{
-					SetLocalActorWaiting(Actor, true);
-					return;
-				}
-				bLocalActorsChanged = true;
-			}
-		}
-		bool bAttached = false;
-		if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
-		{
-			bAttached = TryAttachLocalActor(Actor, SelectedTarget, Info, Generation, Revision);
-			if (!CanRefreshAttachments(Generation))
-			{
-				return;
-			}
-			if (IsValid(Actor) && !Actor->IsActorBeingDestroyed())
-			{
-				SetLocalActorWaiting(Actor, !bAttached);
-				if (!CanRefreshAttachments(Generation))
-				{
-					return;
-				}
-			}
-			if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
-			{
-				LocalSpawnedActors[Index] = nullptr;
-				bLocalActorsChanged = true;
-				continue;
-			}
-		}
-		if (!bAttached && !WarnedAttachmentEntries.Contains(Index))
-		{
-			WarnedAttachmentEntries.Add(Index);
-			UE_LOG(LogIMG, Warning, TEXT("Equipment %s: Part presentation is waiting or misconfigured (Class=%s Tag=%s ComponentTag=%s Socket=%s Parts=%d Meshes=%d TaggedMeshes=%d ChosenMesh=%s Actor=%s). Check Part GameplayTags, mesh/socket availability, fallback mesh visibility and actor attachment."),
-				*GetPathName(), *GetNameSafe(Info.ActorToSpawn), *PartAttachment.PartTag.ToString(), *PartAttachment.ComponentTag.ToString(),
-				*Info.AttachSocket.ToString(), MatchingParts, MeshCount, TaggedMeshCount, *GetNameSafe(ChosenMesh.Get()), *GetNameSafe(Actor));
-		}
-		else if (bAttached)
-		{
-			WarnedAttachmentEntries.Remove(Index);
-		}
 	}
+
 	const bool bNotifyActorsChanged = bLocalActorsChanged && bEquipEventDelivered;
 	bLocalActorsChanged = false;
 	if (bNotifyActorsChanged)
@@ -683,9 +719,10 @@ void UIMGEquipmentInstance::HandleAttachmentExtension(AActor* Actor, FName Event
 		AttachmentParts.Reset();
 		RefreshEquipmentActorAttachments();
 		const uint32 Generation = AttachmentGeneration;
-		const TArray<TObjectPtr<AActor>> Actors = LocalSpawnedActors;
-		for (AActor* LocalActor : Actors)
+		const auto Slots = LocalActorSlots;
+		for (const auto& LocalSlot : Slots)
 		{
+			AActor* LocalActor = LocalSlot.Actor;
 			if (IsValid(LocalActor) && !LocalActor->IsActorBeingDestroyed() && LocalActor->GetAttachParentActor() != Actor)
 			{
 				SetLocalActorWaiting(LocalActor, true);
@@ -723,9 +760,10 @@ void UIMGEquipmentInstance::HandleAttachmentPartEndPlay(AActor* Actor, EEndPlayR
 	}
 	RefreshEquipmentActorAttachments();
 	const uint32 Generation = AttachmentGeneration;
-	const TArray<TObjectPtr<AActor>> Actors = LocalSpawnedActors;
-	for (AActor* LocalActor : Actors)
+	const auto Slots = LocalActorSlots;
+	for (const auto& LocalSlot : Slots)
 	{
+		AActor* LocalActor = LocalSlot.Actor;
 		if (IsValid(LocalActor) && !LocalActor->IsActorBeingDestroyed() && LocalActor->GetAttachParentActor() == Actor)
 		{
 			SetLocalActorWaiting(LocalActor, true);

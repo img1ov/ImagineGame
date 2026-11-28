@@ -205,7 +205,6 @@ protected:
 
 private:
 	// Time since this weapon was last fired (relative to world time)
-	double LastFireTime = 0.0;
 
 	// The current heat
 	float CurrentHeat = 0.0f;

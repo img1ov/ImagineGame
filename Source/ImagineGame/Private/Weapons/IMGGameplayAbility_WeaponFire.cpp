@@ -18,6 +18,11 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGGameplayAbility_WeaponFire)
 
+namespace
+{
+	constexpr float TargetDataTimeoutSeconds = 5.f;
+}
+
 UIMGGameplayAbility_WeaponFire::UIMGGameplayAbility_WeaponFire(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -39,36 +44,53 @@ bool UIMGGameplayAbility_WeaponFire::CanActivateAbility(const FGameplayAbilitySp
 		return false;
 	}
 
-	return ActorInfo->AvatarActor->GetWorld()->GetTimeSeconds() - LastShotTime >= FireIntervalSeconds;
+	const UWorld* World = ActorInfo->AvatarActor->GetWorld();
+	return World && FMath::IsFinite(FireIntervalSeconds) && FireIntervalSeconds > 0.f &&
+		World->GetTimeSeconds() - LastShotTime >= FireIntervalSeconds;
 }
 
 void UIMGGameplayAbility_WeaponFire::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
 	const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData)
 {
-	UIMGGameplayAbility_FromEquipment::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
-	UAbilitySystemComponent* ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
-	if (!ASC || !GetWeaponInstance())
+	const uint32 Generation = ++ShotGeneration;
+	bTargetDataHandled = false;
+	Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
+	if (!IsActive() || ShotGeneration != Generation)
 	{
-		K2_EndAbility();
+		return;
+	}
+	UAbilitySystemComponent* ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
+	if (!ASC || !GetWeaponInstance() || !GetWorld())
+	{
+		EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
 		return;
 	}
 	TargetDataDelegateHandle = ASC->AbilityTargetDataSetDelegate(Handle, ActivationInfo.GetActivationPredictionKey()).AddUObject(this, &ThisClass::OnTargetDataReady);
-	GetWeaponInstance()->UpdateFiringTime();
-	if (FireMontage)
-	{
-		UAbilityTask_PlayMontageAndWait* MontageTask = UAbilityTask_PlayMontageAndWait::CreatePlayMontageAndWaitProxy(
-			this, NAME_None, FireMontage, FireMontagePlayRate, NAME_None, true);
-		MontageTask->ReadyForActivation();
-	}
 	if (ActorInfo->IsLocallyControlled())
 	{
 		StartTargeting();
+	}
+	else
+	{
+		GetWorld()->GetTimerManager().SetTimer(FireTimerHandle, this, &ThisClass::FinishShot, TargetDataTimeoutSeconds);
+		ASC->CallReplicatedTargetDataDelegatesIfSet(Handle, ActivationInfo.GetActivationPredictionKey());
 	}
 }
 
 void UIMGGameplayAbility_WeaponFire::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
 	const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled)
 {
+	if (!IsEndAbilityValid(Handle, ActorInfo))
+	{
+		return;
+	}
+	if (ScopeLockCount > 0)
+	{
+		WaitingToExecute.Add(FPostLockDelegate::CreateUObject(this, &ThisClass::EndAbility, Handle, ActorInfo,
+			ActivationInfo, bReplicateEndAbility, bWasCancelled));
+		return;
+	}
+	++ShotGeneration;
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(FireTimerHandle);
@@ -79,7 +101,12 @@ void UIMGGameplayAbility_WeaponFire::EndAbility(const FGameplayAbilitySpecHandle
 		ASC->AbilityTargetDataSetDelegate(Handle, ActivationInfo.GetActivationPredictionKey()).Remove(TargetDataDelegateHandle);
 		ASC->ConsumeClientReplicatedTargetData(Handle, ActivationInfo.GetActivationPredictionKey());
 	}
-	UIMGGameplayAbility_FromEquipment::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
+	TargetDataDelegateHandle.Reset();
+	if (bWasCancelled && GetCurrentMontage() == FireMontage)
+	{
+		MontageStop();
+	}
+	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
 }
 
 void UIMGGameplayAbility_WeaponFire::ApplyCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
@@ -101,14 +128,14 @@ void UIMGGameplayAbility_WeaponFire::StartTargeting()
 	PerformLocalTargeting(FoundHits);
 
 	FGameplayAbilityTargetDataHandle TargetData;
+	int32 CartridgeID = FMath::Rand();
 	if (const AController* Controller = GetControllerFromActorInfo())
 	{
-		if (const UIMGWeaponStateComponent* WeaponState = Controller->FindComponentByClass<UIMGWeaponStateComponent>())
+		if (UIMGWeaponStateComponent* WeaponState = Controller->FindComponentByClass<UIMGWeaponStateComponent>())
 		{
-			TargetData.UniqueId = WeaponState->GetUnconfirmedServerSideHitMarkerCount();
+			CartridgeID = WeaponState->AllocateHitMarkerBatchId();
 		}
 	}
-	const int32 CartridgeID = FMath::Rand();
 	for (const FHitResult& Hit : FoundHits)
 	{
 		FIMGGameplayAbilityTargetData_SingleTargetHit* Data = new FIMGGameplayAbilityTargetData_SingleTargetHit();
@@ -116,87 +143,150 @@ void UIMGGameplayAbility_WeaponFire::StartTargeting()
 		Data->CartridgeID = CartridgeID;
 		TargetData.Add(Data);
 	}
-	if (AController* Controller = GetControllerFromActorInfo())
-	{
-		if (UIMGWeaponStateComponent* WeaponState = Controller->FindComponentByClass<UIMGWeaponStateComponent>())
-		{
-			WeaponState->AddUnconfirmedServerSideHitMarkers(TargetData, FoundHits);
-		}
-	}
 	OnTargetDataReady(TargetData, FGameplayTag());
 }
 
 void UIMGGameplayAbility_WeaponFire::OnTargetDataReady(const FGameplayAbilityTargetDataHandle& TargetData, FGameplayTag ApplicationTag)
 {
-	if (!IsActive() || !CurrentActorInfo || !CurrentActorInfo->AbilitySystemComponent.IsValid())
+	if (!IsActive() || bTargetDataHandled || !CurrentActorInfo || !CurrentActorInfo->AbilitySystemComponent.IsValid())
 	{
 		return;
 	}
+	bTargetDataHandled = true;
+	const uint32 Generation = ShotGeneration;
+	const FGameplayAbilitySpecHandle SpecHandle = CurrentSpecHandle;
+	const FPredictionKey PredictionKey = CurrentActivationInfo.GetActivationPredictionKey();
 	UAbilitySystemComponent* ASC = CurrentActorInfo->AbilitySystemComponent.Get();
-	FScopedPredictionWindow PredictionWindow(ASC);
+	const bool bAuthority = CurrentActorInfo->IsNetAuthority();
+	const bool bLocal = CurrentActorInfo->IsLocallyControlled();
+	AController* Controller = GetControllerFromActorInfo();
+	UIMGWeaponStateComponent* WeaponState = Controller ? Controller->FindComponentByClass<UIMGWeaponStateComponent>() : nullptr;
 	FGameplayAbilityTargetDataHandle LocalTargetData(TargetData);
-	const bool bValid = ValidateTargetData(LocalTargetData);
-	if (bValid && CurrentActorInfo->IsLocallyControlled() && !CurrentActorInfo->IsNetAuthority())
+	ASC->ConsumeClientReplicatedTargetData(SpecHandle, PredictionKey);
+	FScopedPredictionWindow PredictionWindow(ASC);
+	TArray<uint8> ReplacedHits;
+	const bool bValid = ValidateTargetData(LocalTargetData, ReplacedHits);
+	const auto* FirstHit = LocalTargetData.Num() > 0 && LocalTargetData.Get(0) && LocalTargetData.Get(0)->GetScriptStruct() &&
+		LocalTargetData.Get(0)->GetScriptStruct()->IsChildOf(FIMGGameplayAbilityTargetData_SingleTargetHit::StaticStruct())
+		? static_cast<const FIMGGameplayAbilityTargetData_SingleTargetHit*>(LocalTargetData.Get(0)) : nullptr;
+	const int32 BatchId = FirstHit ? FirstHit->CartridgeID : INDEX_NONE;
+	if (bValid && bLocal && WeaponState)
 	{
-		ASC->CallServerSetReplicatedTargetData(CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey(),
-			LocalTargetData, ApplicationTag, ASC->ScopedPredictionKey);
-	}
-
-	const bool bCommitted = bValid && CommitAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo);
-	if (CurrentActorInfo->IsNetAuthority())
-	{
-		if (AController* Controller = GetControllerFromActorInfo())
+		TArray<FHitResult> Hits;
+		Hits.Reserve(LocalTargetData.Num());
+		for (int32 Index = 0; Index < LocalTargetData.Num(); ++Index)
 		{
-			if (UIMGWeaponStateComponent* WeaponState = Controller->FindComponentByClass<UIMGWeaponStateComponent>())
-			{
-				WeaponState->ClientConfirmTargetData(LocalTargetData.UniqueId, bCommitted, {});
-			}
+			Hits.Add(*LocalTargetData.Get(Index)->GetHitResult());
 		}
+		WeaponState->AddUnconfirmedServerSideHitMarkers(BatchId, Hits);
+	}
+	if (bValid && bLocal && !bAuthority)
+	{
+		ASC->CallServerSetReplicatedTargetData(SpecHandle, PredictionKey, LocalTargetData, ApplicationTag, ASC->ScopedPredictionKey);
+	}
+	const double PreviousShotTime = LastShotTime;
+	if (bValid)
+	{
+		LastShotTime = GetWorld()->GetTimeSeconds();
+	}
+	const bool bCommitted = bValid && CommitAbility(SpecHandle, CurrentActorInfo, CurrentActivationInfo);
+	if (!bCommitted && ShotGeneration == Generation)
+	{
+		LastShotTime = PreviousShotTime;
+	}
+	if (IsValid(WeaponState) && (bAuthority || !bCommitted))
+	{
+		WeaponState->ClientConfirmTargetData(BatchId, bCommitted, ReplacedHits);
+	}
+	if (!IsActive() || Generation != ShotGeneration)
+	{
+		return;
 	}
 	UIMGRangedWeaponInstance* Weapon = GetWeaponInstance();
-	if (bCommitted && IsActive() && IsValid(Weapon))
+	if (!bCommitted || !IsValid(Weapon))
 	{
-		Weapon->AddSpread();
-		const APlayerController* LocalPlayerController = Cast<APlayerController>(GetControllerFromActorInfo());
-		if (LocalPlayerController && LocalPlayerController->IsLocalController())
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
+		return;
+	}
+	Weapon->UpdateFiringTime();
+	Weapon->AddSpread();
+	if (FireMontage && FMath::IsFinite(FireMontagePlayRate) && FireMontagePlayRate > 0.f)
+	{
+		UAbilityTask_PlayMontageAndWait* MontageTask = UAbilityTask_PlayMontageAndWait::CreatePlayMontageAndWaitProxy(
+			this, NAME_None, FireMontage, FireMontagePlayRate, NAME_None, false);
+		MontageTask->ReadyForActivation();
+	}
+	if (!IsActive() || Generation != ShotGeneration)
+	{
+		return;
+	}
+	Weapon = GetWeaponInstance();
+	if (!IsValid(Weapon))
+	{
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
+		return;
+	}
+	const APlayerController* LocalPC = Cast<APlayerController>(GetControllerFromActorInfo());
+	if (LocalPC && LocalPC->IsLocalController())
+	{
+		if (UIMGCameraComponent* Camera = UIMGCameraComponent::FindCameraComponent(GetAvatarActorFromActorInfo()))
 		{
-			if (UIMGCameraComponent* Camera = UIMGCameraComponent::FindCameraComponent(GetAvatarActorFromActorInfo()))
-			{
-				Camera->PlayCameraShake(Weapon->GetFireCameraShake(), Weapon->GetFireCameraShakeScale(), Weapon->GetFireCameraShakeFrequencyScale());
-			}
+			Camera->PlayCameraShake(Weapon->GetFireCameraShake(), Weapon->GetFireCameraShakeScale(), Weapon->GetFireCameraShakeFrequencyScale());
 		}
+	}
+	if (IsActive() && Generation == ShotGeneration)
+	{
 		HandleTargetData(LocalTargetData);
 	}
-	else if (IsActive())
-	{
-		K2_EndAbility();
-	}
-	ASC->ConsumeClientReplicatedTargetData(CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey());
 }
 
-bool UIMGGameplayAbility_WeaponFire::ValidateTargetData(FGameplayAbilityTargetDataHandle& TargetData) const
+bool UIMGGameplayAbility_WeaponFire::ValidateTargetData(FGameplayAbilityTargetDataHandle& TargetData, TArray<uint8>& ReplacedHits) const
 {
 	const UIMGRangedWeaponInstance* Weapon = GetWeaponInstance();
 	const AActor* Avatar = GetAvatarActorFromActorInfo();
 	const UIMGInventoryItemInstance* Item = GetAssociatedItem();
-	if (!Weapon || !Avatar || !Item || Item->GetStatTagStackCount(MagazineAmmoTag) < 1 ||
-		TargetData.Num() == 0 || TargetData.Num() > FMath::Max(1, Weapon->GetBulletsPerCartridge()) * FMath::Max(1, MaxTargetDataPerBullet))
+	if (!Weapon || !Avatar || !GetWorld() || !CurrentActorInfo || !Item || Item->GetStatTagStackCount(MagazineAmmoTag) < 1 ||
+		!FMath::IsFinite(MaxTraceOriginDistance) || MaxTraceOriginDistance < 0.f ||
+		!FMath::IsFinite(TraceRangeTolerance) || TraceRangeTolerance < 0.f ||
+		!FMath::IsFinite(Weapon->GetMaxDamageRange()) || Weapon->GetMaxDamageRange() <= 0.f ||
+		!FMath::IsFinite(Weapon->GetBulletTraceSweepRadius()) || Weapon->GetBulletTraceSweepRadius() < 0.f ||
+		Weapon->GetBulletsPerCartridge() <= 0 || MaxTargetDataPerBullet <= 0 || TargetData.Num() == 0 ||
+		TargetData.Num() > FMath::Min<int64>(MAX_uint8, int64(Weapon->GetBulletsPerCartridge()) * MaxTargetDataPerBullet))
 	{
 		return false;
 	}
 
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(WeaponDamageValidation), true, Avatar);
+	QueryParams.bReturnPhysicalMaterial = true;
+	TArray<AActor*> AttachedActors;
+	Avatar->GetAttachedActors(AttachedActors, true, true);
+	QueryParams.AddIgnoredActors(AttachedActors);
+	TArray<FHitResult> ServerHits;
+	int32 BatchId = INDEX_NONE;
 	for (int32 Index = 0; Index < TargetData.Num(); ++Index)
 	{
 		FGameplayAbilityTargetData* Data = TargetData.Get(Index);
-		if (!Data || !Data->GetScriptStruct() || !Data->GetScriptStruct()->IsChildOf(FGameplayAbilityTargetData_SingleTargetHit::StaticStruct()))
+		if (!Data || !Data->GetScriptStruct() || !Data->GetScriptStruct()->IsChildOf(FIMGGameplayAbilityTargetData_SingleTargetHit::StaticStruct()))
 		{
 			return false;
 		}
-		FGameplayAbilityTargetData_SingleTargetHit* SingleHit = static_cast<FGameplayAbilityTargetData_SingleTargetHit*>(Data);
+		auto* SingleHit = static_cast<FIMGGameplayAbilityTargetData_SingleTargetHit*>(Data);
+		SingleHit->bHitReplaced = false;
+		if (Index == 0)
+		{
+			BatchId = SingleHit->CartridgeID;
+		}
+		if (SingleHit->CartridgeID != BatchId || BatchId < 0)
+		{
+			return false;
+		}
 		const FHitResult* Hit = SingleHit->GetHitResult();
-		if (!Hit || FVector::Dist(Hit->TraceStart, Avatar->GetActorLocation()) > MaxTraceOriginDistance ||
-			FVector::Dist(Hit->TraceStart, Hit->ImpactPoint) > Weapon->GetMaxDamageRange() + TraceRangeTolerance ||
-			FVector::Dist(Hit->TraceStart, Hit->TraceEnd) > Weapon->GetMaxDamageRange() + TraceRangeTolerance)
+		if (!Hit || Hit->TraceStart.ContainsNaN() || Hit->TraceEnd.ContainsNaN() || Hit->ImpactPoint.ContainsNaN() ||
+			Hit->Location.ContainsNaN() || Hit->Normal.ContainsNaN() || Hit->ImpactNormal.ContainsNaN() ||
+			!FMath::IsFinite(Hit->Time) || Hit->Time < 0.f || Hit->Time > 1.f ||
+			FVector::Dist(Hit->TraceStart, Avatar->GetActorLocation()) > MaxTraceOriginDistance ||
+			FVector::Dist(Hit->TraceStart, Hit->ImpactPoint) > double(Weapon->GetMaxDamageRange()) + TraceRangeTolerance ||
+			FVector::Dist(Hit->TraceStart, Hit->TraceEnd) > double(Weapon->GetMaxDamageRange()) + TraceRangeTolerance)
 		{
 			return false;
 		}
@@ -215,12 +305,7 @@ bool UIMGGameplayAbility_WeaponFire::ValidateTargetData(FGameplayAbilityTargetDa
 			continue;
 		}
 
-		TArray<FHitResult> ServerHits;
-		FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(WeaponDamageValidation), true, Avatar);
-		QueryParams.bReturnPhysicalMaterial = true;
-		TArray<AActor*> AttachedActors;
-		Avatar->GetAttachedActors(AttachedActors, true, true);
-		QueryParams.AddIgnoredActors(AttachedActors);
+		ServerHits.Reset();
 		const float SweepRadius = Weapon->GetBulletTraceSweepRadius();
 		if (SweepRadius > 0.0f)
 		{
@@ -250,7 +335,14 @@ bool UIMGGameplayAbility_WeaponFire::ValidateTargetData(FGameplayAbilityTargetDa
 		}
 		if (!bHitTarget)
 		{
-			return false;
+			// A valid shot still consumes ammo when one predicted pellet no longer hits its target.
+			const FVector TraceStart = Hit->TraceStart;
+			const FVector TraceEnd = Hit->TraceEnd;
+			SingleHit->HitResult = FHitResult(TraceStart, TraceEnd);
+			SingleHit->HitResult.Location = TraceEnd;
+			SingleHit->HitResult.ImpactPoint = TraceEnd;
+			SingleHit->bHitReplaced = true;
+			ReplacedHits.Add(static_cast<uint8>(Index));
 		}
 	}
 	return true;
@@ -258,12 +350,16 @@ bool UIMGGameplayAbility_WeaponFire::ValidateTargetData(FGameplayAbilityTargetDa
 
 void UIMGGameplayAbility_WeaponFire::HandleTargetData(const FGameplayAbilityTargetDataHandle& TargetData)
 {
-	LastShotTime = GetWorld()->GetTimeSeconds();
-
+	const uint32 Generation = ShotGeneration;
+	const auto IsCurrentShot = [this, Generation]() { return IsActive() && ShotGeneration == Generation; };
 	if (CurrentActorInfo->IsNetAuthority())
 	{
 		ApplyGameplayEffectToTarget(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, TargetData, DamageEffect,
 			GetAbilityLevel(CurrentSpecHandle, CurrentActorInfo));
+		if (!IsCurrentShot())
+		{
+			return;
+		}
 		for (int32 Index = 0; Index < TargetData.Num(); ++Index)
 		{
 			const FGameplayAbilityTargetData* Data = TargetData.Get(Index);
@@ -281,8 +377,19 @@ void UIMGGameplayAbility_WeaponFire::HandleTargetData(const FGameplayAbilityTarg
 					FGameplayAbilityTargetData_ActorArray* ActorData = new FGameplayAbilityTargetData_ActorArray();
 					ActorData->TargetActorArray.Add(Parent);
 					ParentData.Add(ActorData);
-					ApplyGameplayEffectToTarget(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, ParentData, DamageEffect,
+					FGameplayEffectSpecHandle DamageSpec = MakeOutgoingGameplayEffectSpec(DamageEffect,
 						GetAbilityLevel(CurrentSpecHandle, CurrentActorInfo));
+					if (DamageSpec.IsValid())
+					{
+						FGameplayEffectContextHandle Context = DamageSpec.Data->GetContext();
+						Context.AddHitResult(*Hit, true);
+						Context.AddOrigin(Hit->TraceStart);
+						ApplyGameplayEffectSpecToTarget(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, DamageSpec, ParentData);
+					}
+					if (!IsCurrentShot())
+					{
+						return;
+					}
 					break;
 				}
 			}
@@ -297,6 +404,10 @@ void UIMGGameplayAbility_WeaponFire::HandleTargetData(const FGameplayAbilityTarg
 		CueParams.EffectCauser = GetAvatarActorFromActorInfo();
 		CueParams.SourceObject = GetWeaponInstance();
 		K2_ExecuteGameplayCueWithParams(FireCueTag, CueParams);
+		if (!IsCurrentShot())
+		{
+			return;
+		}
 	}
 	if (ImpactCueTag.IsValid())
 	{
@@ -308,6 +419,10 @@ void UIMGGameplayAbility_WeaponFire::HandleTargetData(const FGameplayAbilityTarg
 				if (Hit->bBlockingHit)
 				{
 					K2_ExecuteGameplayCueWithParams(ImpactCueTag, UGameplayCueFunctionLibrary::MakeGameplayCueParametersFromHitResult(*Hit));
+					if (!IsCurrentShot())
+					{
+						return;
+					}
 				}
 			}
 		}
@@ -318,5 +433,5 @@ void UIMGGameplayAbility_WeaponFire::HandleTargetData(const FGameplayAbilityTarg
 
 void UIMGGameplayAbility_WeaponFire::FinishShot()
 {
-	K2_EndAbility();
+	EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, !bTargetDataHandled);
 }

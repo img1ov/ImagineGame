@@ -46,7 +46,7 @@ void UAnimNotify_IMGContextEffects::Notify(USkeletalMeshComponent* MeshComp, UAn
 {
 	Super::Notify(MeshComp, Animation, EventReference);
 
-	if (MeshComp)
+	if (MeshComp && !MeshComp->IsNetMode(NM_DedicatedServer))
 	{
 		// Make sure both MeshComp and Owning Actor is valid
 		if (AActor* OwningActor = MeshComp->GetOwner())

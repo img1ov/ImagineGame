@@ -8,6 +8,7 @@ DEFINE_LOG_CATEGORY(LogIMGTraversal);
 #include "Camera/CameraTypes.h"
 #include "Abilities/GameplayAbility.h"
 #include "Character/IMGCharacter.h"
+#include "Character/IMGCharacterMovementComponent.h"
 #include "Character/Traversal/IMGTraversalComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
@@ -535,8 +536,7 @@ void Event(const AActor* Actor, const TCHAR* Name, const FString& Detail, bool b
 void State(const AActor* Actor, const TCHAR* Name, const FIMGTraversalRepState& State, const TCHAR* Reason)
 {
 	Event(Actor, Name,
-	    FString::Printf(TEXT("Sequence=%u Active=%d Instance=%u MovementPhase=%s GroundHandoff=%.6f MaxGroundAdjustment=%.2f | %s"),
-	        State.Sequence, State.bActive, State.MontagePlayInstanceId,
+	    FString::Printf(TEXT("MovementPhase=%s GroundHandoff=%.6f MaxGroundAdjustment=%.2f | %s"),
 	        *UEnum::GetValueAsString(State.MovementPhase), State.GroundHandoffTime, State.MaxGroundAdjustment, Reason),
 	    false, EStage::Network, State.AbilitySpec.ToString(), State.ActivationPredictionKey);
 	const auto* Entry = Observations.Find(Actor);

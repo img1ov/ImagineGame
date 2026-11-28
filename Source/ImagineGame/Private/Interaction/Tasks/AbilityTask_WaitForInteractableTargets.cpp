@@ -33,14 +33,18 @@ void UAbilityTask_WaitForInteractableTargets::LineTrace(FHitResult& OutHitResult
 
 void UAbilityTask_WaitForInteractableTargets::AimWithPlayerController(const AActor* InSourceActor, FCollisionQueryParams Params, const FVector& TraceStart, float MaxRange, FVector& OutTraceEnd, bool bIgnorePitch) const
 {
-	if (!Ability) // Server and launching client only
+	OutTraceEnd = TraceStart + (IsValid(InSourceActor) ? InSourceActor->GetActorForwardVector() : FVector::ForwardVector) * MaxRange;
+	if (!Ability || !Ability->GetCurrentActorInfo() || !IsValid(InSourceActor))
 	{
 		return;
 	}
 
 	//@TODO: Bots?
 	APlayerController* PC = Ability->GetCurrentActorInfo()->PlayerController.Get();
-	check(PC);
+	if (!PC)
+	{
+		return;
+	}
 
 	FVector ViewStart;
 	FRotator ViewRot;
@@ -104,13 +108,26 @@ bool UAbilityTask_WaitForInteractableTargets::ClipCameraRayToAbilityRange(FVecto
 
 void UAbilityTask_WaitForInteractableTargets::UpdateInteractableOptions(const FInteractionQuery& InteractQuery, const TArray<TScriptInterface<IInteractableTarget>>& InteractableTargets)
 {
+	if (!AbilitySystemComponent.IsValid() || IsFinished())
+	{
+		return;
+	}
 	TArray<FInteractionOption> NewOptions;
+	TArray<FInteractionOption> TempOptions;
 
 	for (const TScriptInterface<IInteractableTarget>& InteractiveTarget : InteractableTargets)
 	{
-		TArray<FInteractionOption> TempOptions;
+		if (!InteractiveTarget)
+		{
+			continue;
+		}
+		TempOptions.Reset();
 		FInteractionOptionBuilder InteractionBuilder(InteractiveTarget, TempOptions);
 		InteractiveTarget->GatherInteractionOptions(InteractQuery, InteractionBuilder);
+		if (IsFinished() || !AbilitySystemComponent.IsValid())
+		{
+			return;
+		}
 
 		for (FInteractionOption& Option : TempOptions)
 		{
@@ -139,7 +156,8 @@ void UAbilityTask_WaitForInteractableTargets::UpdateInteractableOptions(const FI
 			if (InteractionAbilitySpec)
 			{
 				// Filter any options that we can't activate right now for whatever reason.
-				if (InteractionAbilitySpec->Ability->CanActivateAbility(InteractionAbilitySpec->Handle, AbilitySystemComponent->AbilityActorInfo.Get()))
+				if (InteractionAbilitySpec->Ability && Option.TargetAbilitySystem && Option.TargetAbilitySystem->AbilityActorInfo.IsValid() &&
+					InteractionAbilitySpec->Ability->CanActivateAbility(InteractionAbilitySpec->Handle, Option.TargetAbilitySystem->AbilityActorInfo.Get()))
 				{
 					NewOptions.Add(Option);
 				}
@@ -147,11 +165,13 @@ void UAbilityTask_WaitForInteractableTargets::UpdateInteractableOptions(const FI
 		}
 	}
 
+	if (NewOptions.Num() > 1)
+	{
+		NewOptions.Sort();
+	}
 	bool bOptionsChanged = false;
 	if (NewOptions.Num() == CurrentOptions.Num())
 	{
-		NewOptions.Sort();
-
 		for (int OptionIndex = 0; OptionIndex < NewOptions.Num(); OptionIndex++)
 		{
 			const FInteractionOption& NewOption = NewOptions[OptionIndex];

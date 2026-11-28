@@ -19,6 +19,7 @@ class UIMGBoundActionButton : public UCommonBoundActionButton
 	
 protected:
 	UE_API virtual void NativeConstruct() override;
+	UE_API virtual void NativeDestruct() override;
 
 private:
 	void HandleInputMethodChanged(ECommonInputType NewInputMethod);

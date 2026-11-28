@@ -374,19 +374,25 @@ void UIMGCameraComponent::ResolveCollision(float DeltaTime, const FIMGCameraMode
 	DesiredView.Rotation = CollisionDiagnostics.Rotation;
 	if (CollisionDiagnostics.bHasSafeRoot && CameraModeView.Framing.bValid)
 	{
+		const FQuat GeometricDelta = CollisionDiagnostics.Rotation.Quaternion() * RawRotation.Quaternion().Inverse();
+		const FVector ShakeTranslation = GeometricDelta.RotateVector(RawLocation - CameraModeView.Location);
+		const FQuat ShakeRotation = CameraModeView.Rotation.Quaternion().Inverse() * RawRotation.Quaternion();
 		FIMGCameraFramingResult Frame = CameraModeView.Framing;
-		FVector ReferenceLocation = RawLocation;
-		FRotator ReferenceRotation = RawRotation;
+		FVector ReferenceLocation = CameraModeView.Location;
+		FRotator ReferenceRotation = CameraModeView.Rotation;
+		const FRotator GeometricRotation = (CollisionDiagnostics.Rotation.Quaternion() * ShakeRotation.Inverse()).Rotator();
 		if (!Frame.FocusPoint.IsSet() || Frame.FocusWeight <= UE_SMALL_NUMBER)
 		{
 			const FQuat OrbitDelta = CollisionDiagnostics.Rotation.Quaternion() * RawRotation.Quaternion().Inverse();
 			Frame.OrbitPivot = CollisionDiagnostics.Root + OrbitDelta.RotateVector(Frame.OrbitPivot - CollisionDiagnostics.Root);
 			Frame.Rotation = (OrbitDelta * Frame.Rotation.Quaternion()).Rotator();
-			ReferenceLocation = CollisionDiagnostics.DesiredLocation;
-			ReferenceRotation = CollisionDiagnostics.Rotation;
+			ReferenceLocation = CollisionDiagnostics.DesiredLocation - ShakeTranslation;
+			ReferenceRotation = GeometricRotation;
 		}
-		DesiredView.Rotation = IMGCameraFraming::ResolveLookAt(Frame, ReferenceLocation, ReferenceRotation,
-			CollisionDiagnostics.Root, DesiredView.Location, CollisionDiagnostics.Rotation);
+		// The framing correction sees only displacement caused by geometry; visual shake is reapplied afterward.
+		const FRotator LookAtRotation = IMGCameraFraming::ResolveLookAt(Frame, ReferenceLocation, ReferenceRotation,
+			CollisionDiagnostics.Root, DesiredView.Location - ShakeTranslation, GeometricRotation);
+		DesiredView.Rotation = (LookAtRotation.Quaternion() * ShakeRotation).Rotator();
 	}
 	Input.Location = DesiredView.Location;
 	Input.Rotation = DesiredView.Rotation;

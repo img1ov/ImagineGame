@@ -47,6 +47,8 @@ void UIMGHDRCalibrationEditor::NativeOnActivated()
 	MaxLuminancePQ = UE::Color::EncodeNormalizedToST2084(MaxLuminance);
 	OnMaxLuminanceChange(MaxLuminance);
 
+	Button_Done->OnClicked().RemoveAll(this);
+	Button_Back->OnClicked().RemoveAll(this);
 	Button_Done->OnClicked().AddUObject(this, &UIMGHDRCalibrationEditor::HandleDoneClicked);
 
 	Button_Back->SetVisibility((bCanCancel)? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
@@ -58,6 +60,8 @@ void UIMGHDRCalibrationEditor::NativeOnActivated()
 
 void UIMGHDRCalibrationEditor::NativeOnDeactivated()
 {
+	Button_Done->OnClicked().RemoveAll(this);
+	Button_Back->OnClicked().RemoveAll(this);
 	// Restore UI CVars.
 	IConsoleVariable* const CVarUILevel = IConsoleManager::Get().FindConsoleVariable(TEXT("r.HDR.UI.Level"));
 	CVarUILevel->SetWithCurrentPriority(bStartingUILevel);
@@ -70,6 +74,7 @@ void UIMGHDRCalibrationEditor::NativeOnDeactivated()
 
 bool UIMGHDRCalibrationEditor::ExecuteActionForSetting_Implementation(FGameplayTag ActionTag, UGameSetting* InSetting)
 {
+	ValueSetting.Reset();
 	if (InSetting)
 	{
 		TArray<UGameSetting*> ChildSettings = InSetting->GetChildSettings();

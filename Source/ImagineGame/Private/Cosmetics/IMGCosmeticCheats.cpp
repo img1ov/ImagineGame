@@ -14,15 +14,27 @@
 UIMGCosmeticCheats::UIMGCosmeticCheats()
 {
 #if UE_WITH_CHEAT_MANAGER
-	if (HasAnyFlags(RF_ClassDefaultObject))
+	if (HasAnyFlags(RF_ClassDefaultObject) && GetClass() == StaticClass())
 	{
-		UCheatManager::RegisterForOnCheatManagerCreated(FOnCheatManagerCreated::FDelegate::CreateLambda(
+		RegistrationHandle = UCheatManager::RegisterForOnCheatManagerCreated(FOnCheatManagerCreated::FDelegate::CreateLambda(
 			[](UCheatManager* CheatManager)
 			{
-				CheatManager->AddCheatManagerExtension(NewObject<ThisClass>(CheatManager));
+				if (CheatManager && !CheatManager->FindCheatManagerExtension<ThisClass>())
+				{
+					CheatManager->AddCheatManagerExtension(NewObject<ThisClass>(CheatManager));
+				}
 			}));
 	}
 #endif
+}
+
+void UIMGCosmeticCheats::BeginDestroy()
+{
+#if UE_WITH_CHEAT_MANAGER
+	UCheatManager::UnregisterFromOnCheatManagerCreated(RegistrationHandle);
+	RegistrationHandle.Reset();
+#endif
+	Super::BeginDestroy();
 }
 
 void UIMGCosmeticCheats::AddCharacterPart(const FString& AssetName, bool bSuppressNaturalParts)

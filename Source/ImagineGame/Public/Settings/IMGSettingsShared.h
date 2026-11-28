@@ -397,5 +397,8 @@ private:
 		return false;
 	}
 
+	void ApplyColorBlindSettings();
+	void ApplyGamepadInputAPI();
+	virtual void BeginDestroy() override;
 	bool bIsDirty = false;
 };

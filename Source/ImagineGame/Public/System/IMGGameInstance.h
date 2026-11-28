@@ -35,7 +35,9 @@ protected:
 	UE_API void OnPreClientTravelToSession(FString& URL);
 
 	/** A hard-coded encryption key used to try out the encryption code. This is NOT SECURE, do not use this technique in production! */
+	#if !UE_BUILD_SHIPPING
 	TArray<uint8> DebugTestEncryptionKey;
+	#endif
 };
 
 #undef UE_API

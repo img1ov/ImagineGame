@@ -1,26 +1,15 @@
 
 #include "System/IMGActorUtilities.h"
 
-#include "GameFramework/Actor.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGActorUtilities)
 
 EBlueprintExposedNetMode UIMGActorUtilities::SwitchOnNetMode(const UObject* WorldContextObject)
 {
-	ENetMode NetMode = NM_Standalone;
-	for (const UObject* TestObject = WorldContextObject; TestObject != nullptr; TestObject = TestObject->GetOuter())
-	{
-		if (const UActorComponent* Component = Cast<const UActorComponent>(WorldContextObject))
-		{
-			NetMode = Component->GetNetMode();
-			break;
-		}
-		else if (const AActor* Actor = Cast<const AActor>(WorldContextObject))
-		{
-			NetMode = Actor->GetNetMode();
-			break;
-		}
-	}
+	const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull) : nullptr;
+	const ENetMode NetMode = World ? World->GetNetMode() : NM_Standalone;
 
 	switch (NetMode)
 	{

@@ -40,3 +40,12 @@
 - **贴墙持枪是武器情境。** GTA `TaskAimGun.cpp::IsWeaponBlocked` 从可用的瞄准点走近身检查，在指定配置下复查替代持枪姿势。IMG 的 `CameraTowardsFocus` 当前从最终视线推导射击起点，`GetWeaponTargetingSourceLocation` 返回 Pawn 位置，未套用枪体 Socket。可先用房门/矮墙验收镜头可见但持枪侧近处受挡的场景；若设为开火限制，由武器提供真实的阻挡事实并由服务端复核。本机 Part Attachment 在专服不创建，仅能提供本机枪口表现；权威检测用明确的 Pawn/装备几何，保持与相机防穿墙的职责分离。
 - **射击反馈已具入口。** GTA `Weapon.cpp` 和 `GameplayDirector.cpp::RegisterWeaponFireLocal` 分派开火音频和按武器、镜头状态调整的反冲 Shake。IMG WeaponFire 已在本地预测/本地权威 Commit 后按武器配置播放 Shake，已有 Fire/Impact Cue；Fire Cue 的 Location 目前是 Avatar，枪口音画可利用武器实例的本机枪体查询定位。另核实 `UpdateFiringTime` 写基类 TimeLastFired，散布冷却却读只初始化的 RangedWeapon.LastFireTime；调散布前须先解决这一断线，避免新增第三份时间状态。当前命中标记确认的是射击提交并辅以队伍裁决，零实际伤害或免疫也可能显示成功，验收时分别观察开火、接触与实际伤害。
 - 验收起点：先以现有 Rifle 串联拾取、瞄准、连发、空仓、换弹中断、命中与本机/远端反馈，再加 Pistol 验证两枪切换、弹药保留与掉落再拾取。轮盘、共享备弹、配件树和持续收纳模型由玩法需求决定，不作为基础单枪链路的前置。
+
+## 开火数据与本机反馈边界
+
+- RangedWeapon 是抽象瞄准/弹道查询基类，不声明 ActivateAbility / EndAbility 覆写，基础生命周期直接继承 FromEquipment；开火的 TargetData 绑定、缓存消费、校验、Commit、确认及结束由 WeaponFire 单点管理。旧的 StartRangedWeaponTargeting / OnRangedWeaponTargetDataReady 平行开火入口已移除。
+- WeaponFire 每次激活有独立代次，TargetData 只处理一次；远端先补发已缓存数据，等待超过 5 秒取消。提交及 Montage/反馈回调后复核代次；正常结束不停止开火 Montage，取消只停止仍由本能力播放的 Montage。
+- 网络数据要求项目 SingleTargetHit 类型、有限向量/时间、合法射程/起点/数量及一致的非负 CartridgeID；权威重检未命中的单个弹丸改为未命中，整发仍提交扣弹。附属 Actor 转发伤害时保留原 HitResult/TraceStart。
+- UE 5.8 TargetDataHandle.UniqueId 只有 uint8；命中标记批次复用项目已序列化的 int32 CartridgeID，确认 RPC 使用同一编号。编号由 WeaponState 分配，不按未确认队列长度生成；投影结果保存原始 TargetData 下标，未确认批次在 5 秒后释放。Pawn 切换清缓存和标记。
+- 武器热量在权威端和本机控制端更新，模拟端跳过；服务端远端玩家仍需冷却。散布冷却统一读取基类 TimeLastFired，只有 Commit 成功才更新时间。
+- WeaponSpawner 的玩法计时器只在权威端运行，客户端按复制的 CoolDownEndServerTime 和 GameState 服务器时间显示进度；专服跳过旋转/表现。EndPlay 清本方计时器。

@@ -149,7 +149,7 @@ float UIMGRangedWeaponInstance::GetPhysicalMaterialAttenuation(const UPhysicalMa
 
 bool UIMGRangedWeaponInstance::UpdateSpread(float DeltaSeconds)
 {
-	const float TimeSinceFired = GetWorld()->TimeSince(LastFireTime);
+	const float TimeSinceFired = GetWorld()->TimeSince(GetTimeLastFired());
 
 	if (TimeSinceFired > SpreadRecoveryCooldownDelay)
 	{

@@ -18,6 +18,7 @@ class UIMGCosmeticCheats final : public UCheatManagerExtension
 
 public:
 	UIMGCosmeticCheats();
+	virtual void BeginDestroy() override;
 
 	// Adds a character part
 	UFUNCTION(Exec, BlueprintAuthorityOnly)
@@ -32,5 +33,6 @@ public:
 	void ClearCharacterPartOverrides();
 
 private:
+	FDelegateHandle RegistrationHandle;
 	UIMGControllerComponent_CharacterParts* GetCosmeticComponent() const;
 };

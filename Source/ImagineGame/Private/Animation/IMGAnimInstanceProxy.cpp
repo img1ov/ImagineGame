@@ -41,6 +41,7 @@ void FIMGAnimInstanceProxy::EvaluateSparseMontageCurves(FName SlotName, const FB
 	}
 
 	const double WeightScale = 1.0 / FMath::Max(1.0, TotalWeight);
+	FBlendedCurve MontageCurve;
 	for (const FMontageEvaluationState& State : EvaluationData)
 	{
 		if (!IsUsableState(State))
@@ -52,7 +53,6 @@ void FIMGAnimInstanceProxy::EvaluateSparseMontageCurves(FName SlotName, const FB
 		const UAnimMontage* Montage = State.Montage.Get();
 		const double Weight = State.BlendInfo.GetBlendedValue() * WeightScale;
 		const FAnimExtractContext ExtractContext(static_cast<double>(State.MontagePosition), false, State.DeltaTimeRecord);
-		FBlendedCurve MontageCurve;
 		MontageCurve.InitFrom(GetRequiredBones());
 		Montage->EvaluateCurveData(MontageCurve, ExtractContext);
 

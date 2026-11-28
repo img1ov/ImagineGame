@@ -647,8 +647,8 @@ void UIMGReplicationGraph::RouteRemoveNetworkActorToNodes(const FNewReplicatedAc
 			}
 			else
 			{
-				FActorRepListRefView& RepList = AlwaysRelevantStreamingLevelActors.FindChecked(ActorInfo.StreamingLevelName);
-				if (RepList.RemoveFast(ActorInfo.Actor) == false)
+				FActorRepListRefView* RepList = AlwaysRelevantStreamingLevelActors.Find(ActorInfo.StreamingLevelName);
+				if (!RepList || !RepList->RemoveFast(ActorInfo.Actor))
 				{
 					UE_LOG(LogIMGRepGraph, Warning, TEXT("Actor %s was not found in AlwaysRelevantStreamingLevelActors list. LevelName: %s"), *GetActorRepListTypeDebugString(ActorInfo.Actor), *ActorInfo.StreamingLevelName.ToString());
 				}
@@ -842,9 +842,9 @@ void UIMGReplicationGraphNode_AlwaysRelevant_ForConnection::GatherActorListsForC
 	}
 
 #if WITH_GAMEPLAY_DEBUGGER
-	if (GameplayDebugger)
+	if (AGameplayDebuggerCategoryReplicator* Debugger = GameplayDebugger.Get())
 	{
-		ReplicationActorList.ConditionalAdd(GameplayDebugger);
+		ReplicationActorList.ConditionalAdd(Debugger);
 	}
 #endif
 
@@ -919,8 +919,11 @@ void UIMGReplicationGraphNode_PlayerStateFrequencyLimiter::PrepareForReplication
 
 void UIMGReplicationGraphNode_PlayerStateFrequencyLimiter::GatherActorListsForConnection(const FConnectionGatherActorListParameters& Params)
 {
-	const int32 ListIdx = Params.ReplicationFrameNum % ReplicationActorLists.Num();
-	Params.OutGatheredReplicationLists.AddReplicationActorList(ReplicationActorLists[ListIdx]);
+	if (!ReplicationActorLists.IsEmpty())
+	{
+		const int32 ListIdx = Params.ReplicationFrameNum % ReplicationActorLists.Num();
+		Params.OutGatheredReplicationLists.AddReplicationActorList(ReplicationActorLists[ListIdx]);
+	}
 
 	if (ForceNetUpdateReplicationActorList.Num() > 0)
 	{

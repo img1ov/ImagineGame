@@ -4,6 +4,7 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/Pawn.h"
 #include "Interaction/IInteractableTarget.h"
 #include "Interaction/InteractionOption.h"
 #include "Interaction/InteractionQuery.h"
@@ -31,6 +32,13 @@ void UAbilityTask_GrantNearbyInteraction::Activate()
 	SetWaitingOnAvatar();
 
 	UWorld* World = GetWorld();
+	if (!World || !AbilitySystemComponent.IsValid() || !GetAvatarActor() || !GetAvatarActor()->HasAuthority() ||
+		!FMath::IsFinite(InteractionScanRange) || InteractionScanRange <= 0.f ||
+		!FMath::IsFinite(InteractionScanRate) || InteractionScanRate <= 0.f)
+	{
+		EndTask();
+		return;
+	}
 	World->GetTimerManager().SetTimer(QueryTimerHandle, this, &ThisClass::QueryInteractables, InteractionScanRate, true);
 }
 
@@ -41,53 +49,79 @@ void UAbilityTask_GrantNearbyInteraction::OnDestroy(bool AbilityEnded)
 		World->GetTimerManager().ClearTimer(QueryTimerHandle);
 	}
 
+	const auto Grants = MoveTemp(InteractionAbilityCache);
+	InteractionAbilityCache.Reset();
+	if (UAbilitySystemComponent* ASC = AbilitySystemComponent.Get())
+	{
+		for (const auto& Grant : Grants)
+		{
+			ASC->SetRemoveAbilityOnEnd(Grant.Value);
+		}
+	}
 	Super::OnDestroy(AbilityEnded);
 }
 
 void UAbilityTask_GrantNearbyInteraction::QueryInteractables()
 {
 	UWorld* World = GetWorld();
-	AActor* ActorOwner = GetAvatarActor();
-	
-	if (World && ActorOwner)
+	AActor* Avatar = GetAvatarActor();
+	UAbilitySystemComponent* ASC = AbilitySystemComponent.Get();
+	if (!World || !IsValid(Avatar) || !Avatar->HasAuthority() || !ASC || IsFinished())
 	{
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(UAbilityTask_GrantNearbyInteraction), false);
-
-		TArray<FOverlapResult> OverlapResults;
-		World->OverlapMultiByChannel(OUT OverlapResults, ActorOwner->GetActorLocation(), FQuat::Identity, IMG_TraceChannel_Interaction, FCollisionShape::MakeSphere(InteractionScanRange), Params);
-
-		if (OverlapResults.Num() > 0)
+		return;
+	}
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(UAbilityTask_GrantNearbyInteraction), false, Avatar);
+	TArray<FOverlapResult> Overlaps;
+	World->OverlapMultiByChannel(Overlaps, Avatar->GetActorLocation(), FQuat::Identity,
+		IMG_TraceChannel_Interaction, FCollisionShape::MakeSphere(InteractionScanRange), Params);
+	TArray<TScriptInterface<IInteractableTarget>> Targets;
+	UInteractionStatics::AppendInteractableTargetsFromOverlapResults(Overlaps, Targets);
+	FInteractionQuery Query;
+	Query.RequestingAvatar = Avatar;
+	Query.RequestingController = Cast<APawn>(Avatar) ? Cast<APawn>(Avatar)->GetController() : Cast<AController>(Avatar->GetOwner());
+	TArray<FInteractionOption> Options;
+	for (const TScriptInterface<IInteractableTarget>& Target : Targets)
+	{
+		if (Target)
 		{
-			TArray<TScriptInterface<IInteractableTarget>> InteractableTargets;
-			UInteractionStatics::AppendInteractableTargetsFromOverlapResults(OverlapResults, OUT InteractableTargets);
-			
-			FInteractionQuery InteractionQuery;
-			InteractionQuery.RequestingAvatar = ActorOwner;
-			InteractionQuery.RequestingController = Cast<AController>(ActorOwner->GetOwner());
-
-			TArray<FInteractionOption> Options;
-			for (TScriptInterface<IInteractableTarget>& InteractiveTarget : InteractableTargets)
+			FInteractionOptionBuilder Builder(Target, Options);
+			Target->GatherInteractionOptions(Query, Builder);
+			if (IsFinished() || !IsValid(ASC))
 			{
-				FInteractionOptionBuilder InteractionBuilder(InteractiveTarget, Options);
-				InteractiveTarget->GatherInteractionOptions(InteractionQuery, InteractionBuilder);
+				return;
 			}
-
-			// Check if any of the options need to grant the ability to the user before they can be used.
-			for (FInteractionOption& Option : Options)
+		}
+	}
+	TSet<FObjectKey> NeededAbilities;
+	for (const FInteractionOption& Option : Options)
+	{
+		if (Option.InteractionAbilityToGrant)
+		{
+			const FObjectKey Key(Option.InteractionAbilityToGrant);
+			NeededAbilities.Add(Key);
+			if (!InteractionAbilityCache.Contains(Key))
 			{
-				if (Option.InteractionAbilityToGrant)
+				FGameplayAbilitySpec Spec(Option.InteractionAbilityToGrant, 1, INDEX_NONE, Ability);
+				InteractionAbilityCache.Add(Key, Spec.Handle);
+				ASC->GiveAbility(Spec);
+				if (IsFinished() || !IsValid(ASC))
 				{
-					// Grant the ability to the GAS, otherwise it won't be able to do whatever the interaction is.
-					FObjectKey ObjectKey(Option.InteractionAbilityToGrant);
-					if (!InteractionAbilityCache.Find(ObjectKey))
-					{
-						FGameplayAbilitySpec Spec(Option.InteractionAbilityToGrant, 1, INDEX_NONE, this);
-						FGameplayAbilitySpecHandle Handle = AbilitySystemComponent->GiveAbility(Spec);
-						InteractionAbilityCache.Add(ObjectKey, Handle);
-					}
+					return;
 				}
 			}
 		}
 	}
+	TArray<FGameplayAbilitySpecHandle> RemovedGrants;
+	for (auto It = InteractionAbilityCache.CreateIterator(); It; ++It)
+	{
+		if (!NeededAbilities.Contains(It.Key()))
+		{
+			RemovedGrants.Add(It.Value());
+			It.RemoveCurrent();
+		}
+	}
+	for (FGameplayAbilitySpecHandle Handle : RemovedGrants)
+	{
+		ASC->SetRemoveAbilityOnEnd(Handle);
+	}
 }
-

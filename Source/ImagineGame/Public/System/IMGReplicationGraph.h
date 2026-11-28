@@ -82,7 +82,7 @@ public:
 	void ResetGameWorldState();
 
 #if WITH_GAMEPLAY_DEBUGGER
-	AGameplayDebuggerCategoryReplicator* GameplayDebugger = nullptr;
+	TWeakObjectPtr<AGameplayDebuggerCategoryReplicator> GameplayDebugger;
 #endif
 
 private:

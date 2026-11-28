@@ -40,6 +40,9 @@ bool FIMGTraversalTargetData::NetSerialize(FArchive& Ar, UPackageMap* Map, bool&
 	}
 	Ar << StartTime;
 	Ar << PlayRate;
+	bOutSuccess &= PackedSource <= static_cast<uint8>(EIMGTraversalRequestSource::AI) &&
+		PackedAction <= static_cast<uint8>(EIMGTraversalAction::Mantle) &&
+		FMath::IsFinite(StartTime) && StartTime >= 0.f && FMath::IsFinite(PlayRate) && PlayRate > 0.f;
 	bOutSuccess &= !Ar.IsError();
 	return true;
 }

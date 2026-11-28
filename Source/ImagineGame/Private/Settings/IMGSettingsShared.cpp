@@ -36,7 +36,10 @@ namespace IMGSettingsSharedCVars
 
 UIMGSettingsShared::UIMGSettingsShared()
 {
-	FInternationalization::Get().OnCultureChanged().AddUObject(this, &ThisClass::OnCultureChanged);
+	if (!IsTemplate())
+	{
+		FInternationalization::Get().OnCultureChanged().AddUObject(this, &ThisClass::OnCultureChanged);
+	}
 
 	GamepadMoveStickDeadZone = IMGSettingsSharedCVars::DefaultGamepadLeftStickInnerDeadZone;
 	GamepadLookStickDeadZone = IMGSettingsSharedCVars::DefaultGamepadRightStickInnerDeadZone;
@@ -99,8 +102,29 @@ void UIMGSettingsShared::SaveSettings()
 	}
 }
 
+void UIMGSettingsShared::BeginDestroy()
+{
+	FInternationalization::Get().OnCultureChanged().RemoveAll(this);
+	Super::BeginDestroy();
+}
+
+void UIMGSettingsShared::ApplyColorBlindSettings()
+{
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().GetRenderer()->SetColorVisionDeficiencyType(
+			(EColorVisionDeficiency)(int32)ColorBlindMode, FMath::Clamp(ColorBlindStrength, 0, 10), true, false);
+	}
+}
+
 void UIMGSettingsShared::ApplySettings()
 {
+	if (IsTemplate())
+	{
+		return;
+	}
+	ApplyColorBlindSettings();
+	ApplyGamepadInputAPI();
 	ApplySubtitleOptions();
 	ApplyBackgroundAudioSettings();
 	ApplyCultureSettings();
@@ -117,11 +141,9 @@ void UIMGSettingsShared::ApplySettings()
 void UIMGSettingsShared::SetColorBlindStrength(int32 InColorBlindStrength)
 {
 	InColorBlindStrength = FMath::Clamp(InColorBlindStrength, 0, 10);
-	if (ColorBlindStrength != InColorBlindStrength)
+	if (ChangeValueAndDirty(ColorBlindStrength, InColorBlindStrength))
 	{
-		ColorBlindStrength = InColorBlindStrength;
-		FSlateApplication::Get().GetRenderer()->SetColorVisionDeficiencyType(
-			(EColorVisionDeficiency)(int32)ColorBlindMode, (int32)ColorBlindStrength, true, false);
+		ApplyColorBlindSettings();
 	}
 }
 
@@ -135,10 +157,15 @@ void UIMGSettingsShared::SetGamepadInputAPIOption(const EIMGGamepadInputAPIOptio
 		return;
 	}
 
+	ApplyGamepadInputAPI();
+}
+
+void UIMGSettingsShared::ApplyGamepadInputAPI()
+{
 	// A comma-separated list of preferred gamepad APIs
 	FString GamepadAPIOptions = TEXT("");
 
-	switch (NewValue)
+	switch (GamepadInputAPIOptions)
 	{
 	case EIMGGamepadInputAPIOption::Legacy:
 		GamepadAPIOptions = TEXT("XInput,WinDualShock");
@@ -161,11 +188,9 @@ int32 UIMGSettingsShared::GetColorBlindStrength() const
 
 void UIMGSettingsShared::SetColorBlindMode(EColorBlindMode InMode)
 {
-	if (ColorBlindMode != InMode)
+	if (ChangeValueAndDirty(ColorBlindMode, InMode))
 	{
-		ColorBlindMode = InMode;
-		FSlateApplication::Get().GetRenderer()->SetColorVisionDeficiencyType(
-			(EColorVisionDeficiency)(int32)ColorBlindMode, (int32)ColorBlindStrength, true, false);
+		ApplyColorBlindSettings();
 	}
 }
 

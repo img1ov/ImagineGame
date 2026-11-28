@@ -47,6 +47,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, ReplicatedUsing = OnRep_WeaponAvailability, Category = "IMG|WeaponPickup")
 	bool bIsWeaponAvailable;
 
+	UPROPERTY(Replicated)
+	double CoolDownEndServerTime = 0.0;
+
 	//The amount of time between weapon pickup and weapon spawning in seconds
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|WeaponPickup")
 	float CoolDownTime;

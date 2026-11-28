@@ -16,6 +16,7 @@ class UIMGBotCheats final : public UCheatManagerExtension
 
 public:
 	UIMGBotCheats();
+	virtual void BeginDestroy() override;
 
 	// Adds a bot player
 	UFUNCTION(Exec, BlueprintAuthorityOnly)
@@ -26,5 +27,6 @@ public:
 	void RemovePlayerBot();
 
 private:
+	FDelegateHandle RegistrationHandle;
 	UIMGBotCreationComponent* GetBotComponent() const;
 };

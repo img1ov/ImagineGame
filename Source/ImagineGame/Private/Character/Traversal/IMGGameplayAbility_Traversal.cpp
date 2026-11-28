@@ -43,7 +43,16 @@ UIMGGameplayAbility_Traversal::UIMGGameplayAbility_Traversal(const FObjectInitia
 	bServerRespectsRemoteAbilityCancellation = false;
 }
 
-void UIMGGameplayAbility_Traversal::LogTraversalEvent(
+bool UIMGGameplayAbility_Traversal::ShouldLogTraversalEvent(bool bWarning) const
+{
+	bool bObserve = false;
+#if IMG_TRAVERSAL_DEBUG_ENABLED
+	bObserve = IMGTraversalDebug::IsObserving(GetAvatarActorFromActorInfo());
+#endif
+	return bObserve || (bWarning ? UE_LOG_ACTIVE(LogIMGTraversal, Warning) : UE_LOG_ACTIVE(LogIMGTraversal, Verbose));
+}
+
+void UIMGGameplayAbility_Traversal::WriteTraversalEvent(
     const TCHAR* Event, const FString& Detail, bool bWarning) const
 {
 	bool bObserve = false;
@@ -55,6 +64,17 @@ void UIMGGameplayAbility_Traversal::LogTraversalEvent(
 		return;
 	}
 	const AActor* Avatar = CurrentActorInfo ? CurrentActorInfo->AvatarActor.Get() : nullptr;
+#if IMG_TRAVERSAL_DEBUG_ENABLED
+	if (bObserve)
+	{
+		IMGTraversalDebug::Event(Avatar, Event, Detail, bWarning, IMGTraversalDebug::EStage::Lifecycle,
+			CurrentSpecHandle.ToString(), CurrentActivationInfo.GetActivationPredictionKey().Current);
+	}
+#endif
+	if (!(bWarning ? UE_LOG_ACTIVE(LogIMGTraversal, Warning) : UE_LOG_ACTIVE(LogIMGTraversal, Verbose)))
+	{
+		return;
+	}
 	const AIMGCharacter* Character = Cast<AIMGCharacter>(Avatar);
 	const UIMGCharacterMovementComponent* Movement = Character ? Character->GetIMGMovementComponent() : nullptr;
 	const FString Context = FString::Printf(
@@ -68,10 +88,6 @@ void UIMGGameplayAbility_Traversal::LogTraversalEvent(
 	    Avatar ? *Avatar->GetVelocity().ToCompactString() : TEXT("None"),
 	    Movement ? static_cast<uint8>(Movement->MovementMode) : static_cast<uint8>(MOVE_None),
 	    Movement ? Movement->CustomMovementMode : 0, *Detail);
-#if IMG_TRAVERSAL_DEBUG_ENABLED
-	IMGTraversalDebug::Event(Avatar, Event, Detail, bWarning, IMGTraversalDebug::EStage::Lifecycle,
-		CurrentSpecHandle.ToString(), CurrentActivationInfo.GetActivationPredictionKey().Current);
-#endif
 	if (bWarning)
 	{
 		UE_LOG(LogIMGTraversal, Warning, TEXT("%s"), *Context);
@@ -186,10 +202,10 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 		}
 	}
 	Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
-	LogTraversalEvent(TEXT("Activate"), TEXT("LocalPredicted traversal activation"));
+	LogTraversalEvent(TEXT("Activate"), [&]() { return TEXT("LocalPredicted traversal activation"); });
 	if (!IsActive() || bIsAbilityEnding)
 	{
-		LogTraversalEvent(TEXT("ActivationAborted"), TEXT("Ability ended during base activation"));
+		LogTraversalEvent(TEXT("ActivationAborted"), [&]() { return TEXT("Ability ended during base activation"); });
 		CancelPendingTargetData();
 		return;
 	}
@@ -197,7 +213,7 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 	UIMGTraversalComponent* Component = UIMGTraversalComponent::Get(GetAvatarActorFromActorInfo());
 	if (!ASC || !Component || !Component->IsTraversalReady())
 	{
-		LogTraversalEvent(TEXT("ActivationAborted"), TEXT("ASC or traversal infrastructure is unavailable"), true);
+		LogTraversalEvent(TEXT("ActivationAborted"), [&]() { return TEXT("ASC or traversal infrastructure is unavailable"); }, true);
 		CancelPendingTargetData();
 		return;
 	}
@@ -223,7 +239,7 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 	const bool bShouldBuildLocalRequest = ActorInfo->IsLocallyControlled() || bServerControlledAI;
 	if (!bShouldBuildLocalRequest)
 	{
-		LogTraversalEvent(TEXT("AwaitTargetData"), TEXT("Authority is waiting for the remote selection"));
+		LogTraversalEvent(TEXT("AwaitTargetData"), [&]() { return TEXT("Authority is waiting for the remote selection"); });
 		GetWorld()->GetTimerManager().SetTimer(TargetCheckTimer, this, &ThisClass::OnTargetDataTimedOut,
 		    FMath::IsFinite(TargetDataTimeout) ? FMath::Max(TargetDataTimeout, 0.1f) : 2.f, false);
 		return;
@@ -243,15 +259,15 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 	}
 	else if (!Component->Detect(LocalCandidate, Failure, SearchDirection, Source))
 	{
-		LogTraversalEvent(TEXT("LocalDetectionRejected"), UEnum::GetValueAsString(Failure));
+		LogTraversalEvent(TEXT("LocalDetectionRejected"), [&]() { return UEnum::GetValueAsString(Failure); });
 		CancelPendingTargetData();
 		return;
 	}
 	PreflightCache = FPreflightCache();
 	if (!Component->CanInitiate(LocalCandidate, Intent))
 	{
-		LogTraversalEvent(TEXT("LocalInitiationRejected"), FString::Printf(TEXT("Source=%d DistanceXY=%.2f"),
-		    static_cast<int32>(Source), LocalCandidate.PlanarDistanceToLedge));
+		LogTraversalEvent(TEXT("LocalInitiationRejected"), [&]() { return FString::Printf(TEXT("Source=%d DistanceXY=%.2f"),
+		    static_cast<int32>(Source), LocalCandidate.PlanarDistanceToLedge); });
 		CancelPendingTargetData();
 		return;
 	}
@@ -265,15 +281,15 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 	};
 	if (!IsRequestContextValid())
 	{
-		LogTraversalEvent(TEXT("PreSelectionAborted"), TEXT("Ability ended during PreSelectTraversalAnimation"));
+		LogTraversalEvent(TEXT("PreSelectionAborted"), [&]() { return TEXT("Ability ended during PreSelectTraversalAnimation"); });
 		CancelPendingTargetData();
 		return;
 	}
 	const FIMGTraversalAnimationSelection Selection = SelectTraversalAnimation(LocalCandidate);
 	if (!IsRequestContextValid() || !IsSelectionValid(Selection, LocalCandidate, Intent, false))
 	{
-		LogTraversalEvent(TEXT("LocalSelectionRejected"), FString::Printf(TEXT("Action=%d Montage=%s Start=%.3f Rate=%.3f"),
-		    static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()), Selection.StartTime, Selection.PlayRate));
+		LogTraversalEvent(TEXT("LocalSelectionRejected"), [&]() { return FString::Printf(TEXT("Action=%d Montage=%s Start=%.3f Rate=%.3f"),
+		    static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()), Selection.StartTime, Selection.PlayRate); });
 		CancelPendingTargetData();
 		return;
 	}
@@ -287,11 +303,11 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 	Request->PlayRate = Selection.PlayRate;
 	if (UE_LOG_ACTIVE(LogIMGTraversal, Verbose))
 	{
-		LogTraversalEvent(TEXT("LocalRequestPrepared"), FString::Printf(
+		LogTraversalEvent(TEXT("LocalRequestPrepared"), [&]() { return FString::Printf(
 		    TEXT("Source=%d Action=%d Montage=%s Start=%.3f Rate=%.3f Front=%s Direction=%s Intent=%s"),
 		    static_cast<int32>(Source), static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()),
 		    Selection.StartTime, Selection.PlayRate, *LocalCandidate.FrontLedge.GetLocation().ToCompactString(),
-		    *LocalCandidate.ApproachDirection.ToCompactString(), *Intent.ToCompactString()));
+		    *LocalCandidate.ApproachDirection.ToCompactString(), *Intent.ToCompactString()); });
 	}
 	FGameplayAbilityTargetDataHandle Data;
 	Data.Add(Request);
@@ -309,7 +325,7 @@ void UIMGGameplayAbility_Traversal::SendPendingTargetDataCancellation()
 			ASC->ServerSetReplicatedTargetDataCancelled(
 			    CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey(), ASC->ScopedPredictionKey);
 			bTargetDataCancellationSent = true;
-			LogTraversalEvent(TEXT("TargetDataCancellationSent"), TEXT("Predicted attempt ended before request submission"));
+			LogTraversalEvent(TEXT("TargetDataCancellationSent"), [&]() { return TEXT("Predicted attempt ended before request submission"); });
 		}
 	}
 }
@@ -319,7 +335,7 @@ void UIMGGameplayAbility_Traversal::CancelPendingTargetData()
 	SendPendingTargetDataCancellation();
 	if (IsActive())
 	{
-		K2_EndAbility();
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
 
@@ -330,17 +346,16 @@ void UIMGGameplayAbility_Traversal::OnTargetDataCancelled()
 #endif
 	if (!CurrentActorInfo || !CurrentActorInfo->AbilitySystemComponent.IsValid())
 	{
-		LogTraversalEvent(TEXT("TargetDataCancellationIgnored"), TEXT("ActorInfo or ASC is unavailable"));
+		LogTraversalEvent(TEXT("TargetDataCancellationIgnored"), [&]() { return TEXT("ActorInfo or ASC is unavailable"); });
 		return;
 	}
 	UAbilitySystemComponent* ASC = CurrentActorInfo->AbilitySystemComponent.Get();
 	ASC->ConsumeClientReplicatedTargetData(CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey());
-	LogTraversalEvent(TEXT("TargetDataCancellationReceived"),
-	    bTraversalStarted ? TEXT("Active authority traversal retained") : TEXT("Release authority waiting for target data"));
+	LogTraversalEvent(TEXT("TargetDataCancellationReceived"), [&]() { return bTraversalStarted ? TEXT("Active authority traversal retained") : TEXT("Release authority waiting for target data"); });
 	// Only release the server instance while it is waiting; active traversal remains authority-owned.
 	if (IsActive() && !bTraversalStarted)
 	{
-		K2_EndAbility();
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
 
@@ -353,7 +368,7 @@ void UIMGGameplayAbility_Traversal::OnTargetDataReady(
 	if (!IsActive() || bIsAbilityEnding || bTraversalStarted || !CurrentActorInfo ||
 	    !CurrentActorInfo->AbilitySystemComponent.IsValid())
 	{
-		LogTraversalEvent(TEXT("TargetDataIgnored"), TEXT("Ability inactive/ending/already started, or ActorInfo/ASC unavailable"));
+		LogTraversalEvent(TEXT("TargetDataIgnored"), [&]() { return TEXT("Ability inactive/ending/already started, or ActorInfo/ASC unavailable"); });
 		return;
 	}
 	TGuardValue<bool> ProcessingRequest(bProcessingTraversalRequest, true);
@@ -367,7 +382,7 @@ void UIMGGameplayAbility_Traversal::OnTargetDataReady(
 	    : nullptr;
 	if (!Request)
 	{
-		LogTraversalEvent(TEXT("TargetDataRejected"), TEXT("Expected one traversal request"), true);
+		LogTraversalEvent(TEXT("TargetDataRejected"), [&]() { return TEXT("Expected one traversal request"); }, true);
 		CancelPendingTargetData();
 		return;
 	}
@@ -385,7 +400,7 @@ void UIMGGameplayAbility_Traversal::OnTargetDataReady(
 		bTargetDataSent = true;
 		ASC->CallServerSetReplicatedTargetData(CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey(),
 		    RequestData, ApplicationTag, ASC->ScopedPredictionKey);
-		LogTraversalEvent(TEXT("TargetDataSent"), TEXT("Predicted montage started; authority must revalidate the request"));
+		LogTraversalEvent(TEXT("TargetDataSent"), [&]() { return TEXT("Predicted montage started; authority must revalidate the request"); });
 	}
 	ASC->ConsumeClientReplicatedTargetData(CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey());
 }
@@ -400,20 +415,20 @@ bool UIMGGameplayAbility_Traversal::ResolveTraversalRequest(const FIMGTraversalT
 	const AIMGCharacter* Character = GetIMGCharacterFromActorInfo();
 	if (!Component || !Character)
 	{
-		LogTraversalEvent(TEXT("TargetDataRejected"), TEXT("Missing traversal character/component"), true);
+		LogTraversalEvent(TEXT("TargetDataRejected"), [&]() { return TEXT("Missing traversal character/component"); }, true);
 		return false;
 	}
-	LogTraversalEvent(TEXT("TargetDataReady"), FString::Printf(
+	LogTraversalEvent(TEXT("TargetDataReady"), [&]() { return FString::Printf(
 	    TEXT("Remote=%d Source=%d Action=%d Montage=%s Start=%.3f Rate=%.3f Direction=%s Intent=%s"), bRemoteRequest,
 	    static_cast<int32>(Request.Source), static_cast<int32>(Request.Action), *GetNameSafe(Request.Montage.Get()),
-	    Request.StartTime, Request.PlayRate, *Request.Direction.ToCompactString(), *Request.MovementIntent.ToCompactString()));
+	    Request.StartTime, Request.PlayRate, *Request.Direction.ToCompactString(), *Request.MovementIntent.ToCompactString()); });
 	if (bRemoteRequest)
 	{
 		EIMGTraversalFailure Failure;
 		if (Request.Source != RequestSource)
 		{
-			LogTraversalEvent(TEXT("ServerRequestRejected"), FString::Printf(TEXT("Source=%d ExpectedSource=%d"),
-			    static_cast<int32>(Request.Source), static_cast<int32>(RequestSource)), true);
+			LogTraversalEvent(TEXT("ServerRequestRejected"), [&]() { return FString::Printf(TEXT("Source=%d ExpectedSource=%d"),
+			    static_cast<int32>(Request.Source), static_cast<int32>(RequestSource)); }, true);
 			return false;
 		}
 		if (Request.Direction.ContainsNaN() || Request.MovementIntent.ContainsNaN() ||
@@ -421,13 +436,13 @@ bool UIMGGameplayAbility_Traversal::ResolveTraversalRequest(const FIMGTraversalT
 		    (!Request.MovementIntent.IsZero() &&
 		        (!Request.MovementIntent.IsNormalized() || !FMath::IsNearlyZero(Request.MovementIntent.Z, KINDA_SMALL_NUMBER))))
 		{
-			LogTraversalEvent(TEXT("ServerRequestRejected"), TEXT("Invalid planar request direction or movement intent"), true);
+			LogTraversalEvent(TEXT("ServerRequestRejected"), [&]() { return TEXT("Invalid planar request direction or movement intent"); }, true);
 			return false;
 		}
 		if (!Component->Detect(OutCandidate, Failure, Request.Direction.GetSafeNormal2D(), RequestSource))
 		{
-			LogTraversalEvent(TEXT("ServerDetectionRejected"), FString::Printf(TEXT("%s Direction=%s Intent=%s"),
-			    *UEnum::GetValueAsString(Failure), *Request.Direction.ToCompactString(), *Request.MovementIntent.ToCompactString()), true);
+			LogTraversalEvent(TEXT("ServerDetectionRejected"), [&]() { return FString::Printf(TEXT("%s Direction=%s Intent=%s"),
+			    *UEnum::GetValueAsString(Failure), *Request.Direction.ToCompactString(), *Request.MovementIntent.ToCompactString()); }, true);
 			return false;
 		}
 	}
@@ -475,14 +490,14 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	TrackActiveTargets(Candidate, WarpTargets);
 	if (!CommitAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo))
 	{
-		LogTraversalEvent(TEXT("CommitRejected"), TEXT("CommitAbility failed after geometry and animation validation"), true);
+		LogTraversalEvent(TEXT("CommitRejected"), [&]() { return TEXT("CommitAbility failed after geometry and animation validation"); }, true);
 		return false;
 	}
 	if (!IsActive() || bIsAbilityEnding || !CurrentActorInfo || CurrentActorInfo->AbilitySystemComponent.Get() != ASC ||
 	    !IsValid(ASC) || ASC->GetAvatarActor() != Character || GetAvatarActorFromActorInfo() != Character ||
 	    !IsValid(Component) || !IsSelectionValid(Selection, Candidate, MovementIntent, bRemoteRequest))
 	{
-		LogTraversalEvent(TEXT("PostCommitRejected"), TEXT("Ability, avatar, component or selection changed during commit"), true);
+		LogTraversalEvent(TEXT("PostCommitRejected"), [&]() { return TEXT("Ability, avatar, component or selection changed during commit"); }, true);
 		return false;
 	}
 	const UCapsuleComponent* CapsuleAfterCommit = Character->GetCapsuleComponent();
@@ -497,7 +512,7 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	    !Character->GetBaseTranslationOffset().Equals(PreparedBaseTranslation) ||
 	    !Character->GetBaseRotationOffset().Equals(PreparedBaseRotation))
 	{
-		LogTraversalEvent(TEXT("PostCommitPlacementChanged"), TEXT("Commit changed the placement entry pose or capsule/mesh"), true);
+		LogTraversalEvent(TEXT("PostCommitPlacementChanged"), [&]() { return TEXT("Commit changed the placement entry pose or capsule/mesh"); }, true);
 		return false;
 	}
 	for (const FTrackedObstacle& Tracked : TrackedObstacles)
@@ -505,12 +520,12 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 		const UPrimitiveComponent* Surface = Tracked.Component.Get();
 		if (!CanUseTrackedSurface(Surface, Candidate, Component->GetDetectorSettings()))
 		{
-			LogTraversalEvent(TEXT("PostCommitSurfaceRejected"), GetNameSafe(Surface), true);
+			LogTraversalEvent(TEXT("PostCommitSurfaceRejected"), [&]() { return GetNameSafe(Surface); }, true);
 			return false;
 		}
 		if (!Surface->GetComponentTransform().Equals(Tracked.PreviousTransform))
 		{
-			LogTraversalEvent(TEXT("PostCommitPlacementChanged"), TEXT("Commit moved a placement surface"), true);
+			LogTraversalEvent(TEXT("PostCommitPlacementChanged"), [&]() { return TEXT("Commit moved a placement surface"); }, true);
 			return false;
 		}
 	}
@@ -523,7 +538,7 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	        CurrentActivationInfo.GetActivationPredictionKey().Current, ActiveExecutionId, GroundHandoffTime) || !IsTraversalExecutionValid() ||
 	    CurrentActorInfo->AbilitySystemComponent.Get() != ASC)
 	{
-		LogTraversalEvent(TEXT("TraversalStartAborted"), TEXT("Ability/component invalidated or Flying was not retained"), true);
+		LogTraversalEvent(TEXT("TraversalStartAborted"), [&]() { return TEXT("Ability/component invalidated or Flying was not retained"); }, true);
 		return false;
 	}
 	TrackedTargetsRevision = Component->GetTraversalTargetsRevision();
@@ -537,7 +552,7 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	MontageTask->ReadyForActivation();
 	if (!IsTraversalExecutionValid() || CurrentActorInfo->AbilitySystemComponent.Get() != ASC)
 	{
-		LogTraversalEvent(TEXT("MontageStartAborted"), TEXT("Montage task ended synchronously or traversal was invalidated"));
+		LogTraversalEvent(TEXT("MontageStartAborted"), [&]() { return TEXT("Montage task ended synchronously or traversal was invalidated"); });
 		return false;
 	}
 	if (CurrentActorInfo->IsNetAuthority())
@@ -547,20 +562,20 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 		if (!IMGASC || !IMGASC->GetActiveReplicatedMontagePlayInstanceId(Selection.Montage, MontagePlayInstanceId) ||
 		    !Component->PublishTraversalState(ActiveExecutionId, MontagePlayInstanceId))
 		{
-			LogTraversalEvent(TEXT("SnapshotPublishFailed"), TEXT("No active replicated montage instance or snapshot publication failed"), true);
+			LogTraversalEvent(TEXT("SnapshotPublishFailed"), [&]() { return TEXT("No active replicated montage instance or snapshot publication failed"); }, true);
 			return false;
 		}
 	}
-	LogTraversalEvent(TEXT("TraversalStarted"), FString::Printf(TEXT("Action=%d Montage=%s Start=%.3f Rate=%.3f Targets=%d"),
+	LogTraversalEvent(TEXT("TraversalStarted"), [&]() { return FString::Printf(TEXT("Action=%d Montage=%s Start=%.3f Rate=%.3f Targets=%d"),
 	    static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()), Selection.StartTime, Selection.PlayRate,
-	    WarpTargets.Num()));
+	    WarpTargets.Num()); });
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::ExecutionStarted(Character, Candidate, Selection);
 #endif
 	OnTraversalStarted(Candidate, Selection.Action);
 	if (!IsTraversalExecutionValid() || CurrentActorInfo->AbilitySystemComponent.Get() != ASC)
 	{
-		LogTraversalEvent(TEXT("StartedHookAborted"), TEXT("Traversal invalidated during OnTraversalStarted"));
+		LogTraversalEvent(TEXT("StartedHookAborted"), [&]() { return TEXT("Traversal invalidated during OnTraversalStarted"); });
 		return false;
 	}
 	return true;
@@ -636,9 +651,9 @@ bool UIMGGameplayAbility_Traversal::IsSelectionValid(const FIMGTraversalAnimatio
 	const UIMGHealthComponent* Health = UIMGHealthComponent::FindHealthComponent(Character);
 	auto Reject = [this, bRemoteRequest, &Selection](const FString& Reason)
 	{
-		LogTraversalEvent(TEXT("SelectionRejected"), FString::Printf(TEXT("Remote=%d Action=%d Montage=%s Start=%.3f Rate=%.3f | %s"),
+		LogTraversalEvent(TEXT("SelectionRejected"), [&]() { return FString::Printf(TEXT("Remote=%d Action=%d Montage=%s Start=%.3f Rate=%.3f | %s"),
 		    bRemoteRequest, static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()),
-		    Selection.StartTime, Selection.PlayRate, *Reason), bRemoteRequest);
+		    Selection.StartTime, Selection.PlayRate, *Reason); }, bRemoteRequest);
 		return false;
 	};
 	if (!Traversal || !Traversal->IsTraversalReady() || Traversal->IsTraversalActive() ||
@@ -726,7 +741,7 @@ bool UIMGGameplayAbility_Traversal::PrepareWarpTargets(FIMGTraversalCandidate& C
 	if (!Character || !Character->GetWorld() || !Character->GetCapsuleComponent() ||
 	    !Character->GetIMGMovementComponent() || !Settings)
 	{
-		LogTraversalEvent(TEXT("WarpTargetsRejected"), TEXT("Missing character, world, capsule or execution settings"), true);
+		LogTraversalEvent(TEXT("WarpTargetsRejected"), [&]() { return TEXT("Missing character, world, capsule or execution settings"); }, true);
 		return false;
 	}
 	TArray<FIMGTraversalWarpWindow> Windows;
@@ -740,7 +755,7 @@ bool UIMGGameplayAbility_Traversal::PrepareWarpTargets(FIMGTraversalCandidate& C
 #endif
 			,
 		[this](
-			const TCHAR* Event, const FString& Detail, bool bWarning) { LogTraversalEvent(Event, Detail, bWarning); });
+			const TCHAR* Event, const FString& Detail, bool bWarning) { LogTraversalEvent(Event, [&]() { return Detail; }, bWarning); });
 }
 
 void UIMGGameplayAbility_Traversal::OnGroundHandoffSucceeded()
@@ -752,7 +767,7 @@ void UIMGGameplayAbility_Traversal::OnGroundHandoffFailed()
 {
 	if (IsActive() && !bIsAbilityEnding && CurrentActorInfo)
 	{
-		LogTraversalEvent(TEXT("GroundHandoffFailed"), TEXT("Ground support lost or capsule recovery failed"), true);
+		LogTraversalEvent(TEXT("GroundHandoffFailed"), [&]() { return TEXT("Ground support lost or capsule recovery failed"); }, true);
 		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
@@ -761,7 +776,7 @@ void UIMGGameplayAbility_Traversal::OnTraversalUnavailable()
 {
 	if (IsActive() && !bIsAbilityEnding && CurrentActorInfo)
 	{
-		LogTraversalEvent(TEXT("TraversalUnavailable"), TEXT("Traversal infrastructure detached"));
+		LogTraversalEvent(TEXT("TraversalUnavailable"), [&]() { return TEXT("Traversal infrastructure detached"); });
 		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
@@ -773,8 +788,8 @@ void UIMGGameplayAbility_Traversal::OnTargetDataTimedOut()
 #endif
 	if (IsActive() && !bIsAbilityEnding && !bTraversalStarted)
 	{
-		LogTraversalEvent(TEXT("TargetDataTimedOut"), TEXT("Authority released an attempt still waiting for target data"), true);
-		K2_EndAbility();
+		LogTraversalEvent(TEXT("TargetDataTimedOut"), [&]() { return TEXT("Authority released an attempt still waiting for target data"); }, true);
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
 
@@ -800,9 +815,9 @@ void UIMGGameplayAbility_Traversal::FilterClientCorrection(
 		return;
 	}
 	bDiscardCorrection = true;
-	LogTraversalEvent(TEXT("PreTraversalCorrectionDiscarded"), FString::Printf(
+	LogTraversalEvent(TEXT("PreTraversalCorrectionDiscarded"), [&]() { return FString::Printf(
 	    TEXT("Move=%.6f ServerMode=%u; native ACK retained, current traversal execution retained"),
-	    Response.ClientAdjustment.TimeStamp, Response.ClientAdjustment.MovementMode));
+	    Response.ClientAdjustment.TimeStamp, Response.ClientAdjustment.MovementMode); });
 }
 
 void UIMGGameplayAbility_Traversal::ClearCorrectionFilter()
@@ -849,7 +864,7 @@ void UIMGGameplayAbility_Traversal::OnNetworkTermination(
 	NetworkTerminationHandle.Reset();
 	NetworkASC.Reset();
 	// Local EndAbility starts the retry interval; a late authority result only releases its gate.
-	LogTraversalEvent(TEXT("AuthorityAttemptReleased"), bRejected ? TEXT("Activation rejected") : TEXT("Authority instance ended"));
+	LogTraversalEvent(TEXT("AuthorityAttemptReleased"), [&]() { return bRejected ? TEXT("Activation rejected") : TEXT("Authority instance ended"); });
 }
 
 void UIMGGameplayAbility_Traversal::ClearNetworkTracking()
@@ -915,7 +930,7 @@ void UIMGGameplayAbility_Traversal::OnPawnAvatarSet()
 void UIMGGameplayAbility_Traversal::AbortTraversal(const TCHAR* Reason)
 {
 	if (!IsActive() || bIsAbilityEnding || !CurrentActorInfo) { return; }
-	LogTraversalEvent(TEXT("TraversalAborted"), Reason, true);
+	LogTraversalEvent(TEXT("TraversalAborted"), [&]() { return Reason; }, true);
 	EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 }
 
@@ -989,10 +1004,10 @@ void UIMGGameplayAbility_Traversal::CheckActiveTarget()
 		float AngularSpeed = 0.f;
 		if (IsMovingTooFast(*Target, Current, Tracked.PreviousTransform, Speed, AngularSpeed))
 		{
-			LogTraversalEvent(TEXT("TraversalAborted"), FString::Printf(
+			LogTraversalEvent(TEXT("TraversalAborted"), [&]() { return FString::Printf(
 			    TEXT("Obstacle=%s invalid transform, forbidden physics or excessive motion: Speed=%.2f Max=%.2f AngularSpeed=%.2f Max=%.2f SimPhysics=%d AllowPhysics=%d"),
 			    *GetNameSafe(Target), Speed, Settings.MaxMovingSpeed, AngularSpeed, Settings.MaxAngularSpeedDegrees,
-			    Target->IsSimulatingPhysics(), Settings.bAllowSimulatingPhysics), true);
+			    Target->IsSimulatingPhysics(), Settings.bAllowSimulatingPhysics); }, true);
 			// Reported through the same cancel path as every other abnormal exit.
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 			if (IMGTraversalDebug::IsEnabled())
@@ -1049,19 +1064,19 @@ void UIMGGameplayAbility_Traversal::HandleMontageStopped(const TCHAR* Event, con
 		// A stopped montage may still have a blending instance after leaving the active map.
 		Instance = Anim->GetInstanceForMontage(Montage);
 	}
-	LogTraversalEvent(Event, FString::Printf(
+	LogTraversalEvent(Event, [&]() { return FString::Printf(
 	    TEXT("%s | Montage=%s Position=%.6f ObservedInstance=%d ActiveMontage=%s AnimInstance=%s Ending=%d RemoteEnded=%d"),
 	    Reason, *GetNameSafe(Montage), Instance ? Instance->GetPosition() : -1.f,
 	    Instance ? Instance->GetInstanceID() : INDEX_NONE,
 	    *GetNameSafe(Anim ? Anim->GetCurrentActiveMontage() : nullptr), *GetNameSafe(Anim),
-	    bIsAbilityEnding, RemoteInstanceEnded));
+	    bIsAbilityEnding, RemoteInstanceEnded); });
 	if (!bTargetDataSent)
 	{
 		CancelPendingTargetData();
 	}
 	else
 	{
-		K2_EndAbility();
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
 
@@ -1085,12 +1100,11 @@ void UIMGGameplayAbility_Traversal::EndAbility(const FGameplayAbilitySpecHandle 
 	// The owner may already have ended locally and still needs this terminal result to release its next attempt.
 	bReplicateEndAbility |= ActorInfo && ActorInfo->IsNetAuthority() && !ActorInfo->IsLocallyControlled() &&
 	    ActivationInfo.GetActivationPredictionKey().IsValidKey();
-	LogTraversalEvent(TEXT("End"), FString::Printf(TEXT("Completed=%d Cancelled=%d RemoteEnded=%d ReplicateEnd=%d"),
-	    bMontageCompleted && !bWasCancelled, bWasCancelled, RemoteInstanceEnded, bReplicateEndAbility));
+	LogTraversalEvent(TEXT("End"), [&]() { return FString::Printf(TEXT("Completed=%d Cancelled=%d RemoteEnded=%d ReplicateEnd=%d"),
+	    bMontageCompleted && !bWasCancelled, bWasCancelled, RemoteInstanceEnded, bReplicateEndAbility); });
 	if (ActorInfo && !ActorInfo->IsNetAuthority() && bTargetDataSent && RemoteInstanceEnded && !bMontageCompleted)
 	{
-		LogTraversalEvent(TEXT("AuthorityEndedPredictedTraversal"),
-		    TEXT("Remote instance ended before local completion; correlate authority logs by Spec and PredKey"), true);
+		LogTraversalEvent(TEXT("AuthorityEndedPredictedTraversal"), [&]() { return TEXT("Remote instance ended before local completion; correlate authority logs by Spec and PredKey"); }, true);
 	}
 	// Cleanup and Blueprint notifications can synchronously request another end.
 	{

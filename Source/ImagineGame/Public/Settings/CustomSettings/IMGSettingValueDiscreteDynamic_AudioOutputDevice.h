@@ -18,7 +18,7 @@ class UIMGSettingValueDiscreteDynamic_AudioOutputDevice : public UGameSettingVal
 
 public:
 
-	virtual ~UIMGSettingValueDiscreteDynamic_AudioOutputDevice() = default;
+	virtual void BeginDestroy() override;
 
 	/** UGameSettingValueDiscrete */
 	virtual void SetDiscreteOptionByIndex(int32 Index) override;

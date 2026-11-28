@@ -63,3 +63,10 @@
 - `showdebug camera` 在 CameraComponent 下查看 Shake 实例数、类型/分类、包络、幅度/频率倍率及单次/持续/释放状态。
 - GTA 路径相对 `camera/`：`gameplay/follow/FollowPedCamera.cpp::UpdateRunningShake` 对照运动驱动；`helpers/{FrameShaker,Oscillator,Envelope}` 对照数值层；`base/BaseCamera.cpp` 对照 PostEffectFrame；`gameplay/GameplayDirector.cpp::RegisterExplosion` 复用同类 Shaker。`gameplay/aim/FirstPersonShooterCamera.cpp::UpdateFrameShakers` 的 FPS 头骨跟随尚未迁入。
 - 旋转参考 `helpers/LookAtDampingHelper.cpp::Update`：角速度/角度两级弹簧与当前结构相近，已确认有 HintHelper 及 Cinematic Mounted/Tracking 调用，不能视为普通第三人称镜头统一采用的算法。`gameplay/follow/FollowCamera.cpp::ComputeOrbitOrientation` 的跟随及 PullAround 另有速度、输入与配置分支；GTA 镜头表现须沿实际消费者追踪，不能仅凭 `DampedSpring::UpdateAngular` 判定整条旋转链。
+
+## 混合、Shake 与查询临时存储
+
+- 视图 Rotation 与 Framing 使用四元数插值；ControlRotation 保留控制语义。Shake 类别权重在原 Map 原地更新。
+- ResolveCollision 对最终含 Shake 的位置执行碰撞和近裁面检查；ResolveLookAt 使用扣除视觉 Shake 的几何参考，再叠回 Shake 旋转。骨盆补偿沿角色重力反方向。
+- ThirdPerson 的查询/附着列表复用实例缓冲，BuildCollisionRequest 有重入守卫并在全部退出路径 Reset，裸查询指针不跨帧保留。附着树仍每次读取，避免缺少动态挂接失效通知时使用旧树。
+- 投影不仅取决于 FOV/AspectRatio，还受 LocalPlayer、视口、轴约束及偏移等影响；不能只以 FOV/AspectRatio 建立缓存键。

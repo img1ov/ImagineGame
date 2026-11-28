@@ -5,6 +5,8 @@
 #include "IMGWeaponUserInterface.generated.h"
 
 class UIMGWeaponInstance;
+class UIMGEquipmentManagerComponent;
+class APawn;
 class UObject;
 struct FGeometry;
 
@@ -29,4 +31,6 @@ private:
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<UIMGWeaponInstance> CurrentInstance;
+	TWeakObjectPtr<APawn> CachedPawn;
+	TWeakObjectPtr<UIMGEquipmentManagerComponent> CachedEquipmentManager;
 };

@@ -41,6 +41,7 @@ protected:
 	bool bCanCancel = true;
 
 	virtual void NativeOnActivated() override;
+	virtual void NativeOnDeactivated() override;
 	virtual void NativeOnInitialized() override;
 	virtual FReply NativeOnAnalogValueChanged(const FGeometry& InGeometry, const FAnalogInputEvent& InAnalogEvent) override;
 	virtual FReply NativeOnMouseWheel(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
@@ -55,6 +56,8 @@ private:
 	void HandleDoneClicked();
 
 	TWeakObjectPtr<UGameSettingValueScalar> ValueSetting;
+	float InitialDisplayGamma = 2.2f;
+	bool bCommitted = false;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget, AllowPrivateAccess = true))
 	TObjectPtr<UWidgetSwitcher> Switcher_SafeZoneMessage;

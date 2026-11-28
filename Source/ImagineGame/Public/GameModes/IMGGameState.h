@@ -53,15 +53,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "IMG|GameState")
 	UIMGAbilitySystemComponent* GetIMGAbilitySystemComponent() const { return AbilitySystemComponent; }
 
+	UIMGExperienceManagerComponent* GetExperienceManagerComponent() const { return ExperienceManagerComponent; }
+
 	// Send a message that all clients will (probably) get
 	// (use only for client notifications like eliminations, server join messages, etc... that can handle being lost)
 	UFUNCTION(NetMulticast, Unreliable, BlueprintCallable, Category = "IMG|GameState")
-	UE_API void MulticastMessageToClients(const FIMGVerbMessage Message);
+	UE_API void MulticastMessageToClients(const FIMGVerbMessage& Message);
 
 	// Send a message that all clients will be guaranteed to get
 	// (use only for client notifications that cannot handle being lost)
 	UFUNCTION(NetMulticast, Reliable, BlueprintCallable, Category = "IMG|GameState")
-	UE_API void MulticastReliableMessageToClients(const FIMGVerbMessage Message);
+	UE_API void MulticastReliableMessageToClients(const FIMGVerbMessage& Message);
 
 	// Gets the server's FPS, replicated to clients
 	UE_API float GetServerFPS() const;
@@ -88,6 +90,7 @@ private:
 protected:
 	UPROPERTY(Replicated)
 	float ServerFPS;
+	float ServerFPSUpdateElapsed = 0.f;
 
 	// The player state that recorded a replay, it is used to select the right pawn to follow
 	// This is only set in replay streams and is not replicated normally

@@ -31,7 +31,6 @@ void FIMGMovementRequestRuntime::ResetHistory()
 	bHasRequestInput = false;
 	Context = FMovementSimulationContext();
 	AuthorityContext = FMovementSimulationContext();
-	AuthorityParameterRevisions.Reset();
 	AuthorityContextGeneration = 0;
 	bContextApplied = false;
 	ParameterHash = 0;
@@ -516,7 +515,7 @@ bool UIMGCharacterMovementComponent::CaptureMovementRequestContext(bool bCapture
 		|| Generation != MovementRequestRuntime.Generation
 		|| !HasMovementRequestProvider()
 		|| !Context.IsValid()
-		|| Context.ParameterRevisions.Num() != Context.Parameters.Num())
+		|| !Context.HasLocalRevisions())
 	{
 		return false;
 	}
@@ -537,14 +536,14 @@ void UIMGCharacterMovementComponent::ResolveMovementContext(FMovementSimulationC
 		&& MovementRequestRuntime.AuthorityContextGeneration == MovementRequestRuntime.Generation
 		&& MovementRequestRuntime.AuthorityContext.IsValid()
 		&& Context.Parameters.Num() == MovementRequestRuntime.AuthorityContext.Parameters.Num()
-		&& Context.ParameterRevisions.Num() == Context.Parameters.Num()
-		&& MovementRequestRuntime.AuthorityParameterRevisions.Num() == Context.Parameters.Num())
+		&& Context.HasLocalRevisions()
+		&& MovementRequestRuntime.AuthorityContext.HasLocalRevisions())
 	{
 		for (int32 Index = 0; Index < Context.Parameters.Num(); ++Index)
 		{
-			if (Context.ParameterRevisions[Index] == MovementRequestRuntime.AuthorityParameterRevisions[Index])
+			if (Context.Parameters[Index].Revision == MovementRequestRuntime.AuthorityContext.Parameters[Index].Revision)
 			{
-				Context.Parameters[Index] = MovementRequestRuntime.AuthorityContext.Parameters[Index];
+				Context.Parameters[Index].Value = MovementRequestRuntime.AuthorityContext.Parameters[Index].Value;
 			}
 		}
 	}
@@ -796,7 +795,10 @@ void UIMGCharacterMovementComponent::HandleMoveResponse_MovementContext(
 
 	// Rebase unchanged inputs independently: a landing or friction change must not resurrect stale speed.
 	MovementRequestRuntime.AuthorityContext = Response.MovementContext;
-	MovementRequestRuntime.AuthorityParameterRevisions = IMGMove.SavedMovementContext.ParameterRevisions;
+	for (int32 Index = 0; Index < MovementRequestRuntime.AuthorityContext.Parameters.Num(); ++Index)
+	{
+		MovementRequestRuntime.AuthorityContext.Parameters[Index].Revision = IMGMove.SavedMovementContext.Parameters[Index].Revision;
+	}
 	MovementRequestRuntime.AuthorityContextGeneration = MovementRequestRuntime.Generation;
 
 	if (GetMovementNetDiagnosticsLevel() >= 1

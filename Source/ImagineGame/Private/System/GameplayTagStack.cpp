@@ -103,7 +103,7 @@ void FGameplayTagStackContainer::PostReplicatedChange(const TArrayView<int32> Ch
 	for (int32 Index : ChangedIndices)
 	{
 		const FGameplayTagStack& Stack = Stacks[Index];
-		TagToCountMap[Stack.Tag] = Stack.StackCount;
+		TagToCountMap.FindOrAdd(Stack.Tag) = Stack.StackCount;
 	}
 }
 

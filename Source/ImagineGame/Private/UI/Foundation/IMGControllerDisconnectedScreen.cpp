@@ -56,7 +56,17 @@ void UIMGControllerDisconnectedScreen::NativeOnActivated()
 		}		
 	}
 
+	Button_ChangeUser->OnClicked().RemoveAll(this);
 	Button_ChangeUser->OnClicked().AddUObject(this, &ThisClass::HandleChangeUserClicked);
+}
+
+void UIMGControllerDisconnectedScreen::NativeOnDeactivated()
+{
+	if (Button_ChangeUser)
+	{
+		Button_ChangeUser->OnClicked().RemoveAll(this);
+	}
+	Super::NativeOnDeactivated();
 }
 
 bool UIMGControllerDisconnectedScreen::ShouldDisplayChangeUserButton() const
@@ -84,9 +94,12 @@ void UIMGControllerDisconnectedScreen::HandleChangeUserClicked()
 	FGenericPlatformApplicationMisc::ShowPlatformUserSelector(
 		DeviceId,
 		EPlatformUserSelectorFlags::Default,
-		[this](const FPlatformUserSelectionCompleteParams& Params)
+		[WeakThis = TWeakObjectPtr<UIMGControllerDisconnectedScreen>(this)](const FPlatformUserSelectionCompleteParams& Params)
 		{
-			HandleChangeUserCompleted(Params);
+			if (WeakThis.IsValid() && WeakThis->IsActivated())
+			{
+				WeakThis->HandleChangeUserCompleted(Params);
+			}
 		});
 }
 

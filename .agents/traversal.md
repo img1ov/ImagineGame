@@ -266,3 +266,8 @@
   - GA 与网络：`CanActivateAbility` 与同帧随后的 `ActivateAbility` 经 `FPreflightCache`（核对帧号/Avatar/位姿/方向/意图/来源，退出及换绑清空）复用检测结果；异常中止统一经 `AbortTraversal` 以取消结束；`FIMGTraversalTargetData::NetSerialize` 补齐 2bit 枚举上限 `static_assert` 及 `!Ar.IsError()`，服务端对量化向量 Z 容差采用 `KINDA_SMALL_NUMBER` 并重新 2D 归一化；`TrackedObstacles` 合并原平行数组。
   - Component 与 Replay：`ReconcilePredictedTargets` 同步等待 `FloorOnlyComponents` 引用就绪；`TickComponent` 按角色门控 `ReconcilePredictedTargets` 与 `RetryReplicatedMontage`；`CheckReplicatedMontagePrerequisite` 对无根运动 Montage 直接放行；提供只读 `MatchesActiveReplicatedMontage` 供 AnimNode 消费。`IMGTraversalReplay.cpp` 收口为单次执行一份 `FIMGTraversalReplaySession` + 逐 Move 一份 `FIMGTraversalReplayMove`；本地结束后 `HandleClientCorrectionApplied` 仅更新 `Session->bGroundReleased`。
   - Detector、Execution 与 HandIK：`Detector` 合并边缘聚类为 `FDetectedEdgeCluster`（真实均值质心、缓存 2D 法线、内联缓冲与复用 `TraceTop` 临时数组），修正穿透法线累加、净空坡向 `(SurfaceForward, Up)` 平面投影、最优边失败码保留与策略/运动失败码区分；`IMGTraversalWarpWindows` 将裁剪片段窗口夹到 Montage 时间轴内；`FIMGTraversalPlaybackPath` 补齐跳段边界 `Range.Y` 并抽出 `ForEachInterval`；`FIMGTraversalWarpPrediction` 合并窗口缓存并预缓存 `MeshRelativeInverse`；`IMGTraversalPlacement` 拆分为 7 个阶段函数，改用 `TWeakFieldPtr` 防 Live Coding 悬空，补齐 `bHasBackLedge` 与多窗重叠诊断；`IMGGroundPlacement` 补 `GetWorld()` 判空；`IMGTraversalHandContact` 参数收口为 `FIMGTraversalHandContactSettings` 且运行时确保 `ContactBreakDistance >= MaxHandCorrectionDistance`；`IMGAnimNode_TraversalHandIK` 修复 `PreUpdate` 在 Alpha=0 时反复 `ScaleBiasClamp.Reinitialize()` 导致插值跳变的问题，并拆分 `SolveArmTwoBoneIK` / `ApplyDetachRecovery`。
+
+## 事件日志与异常结束
+
+- Traversal GA 的事件详情以构造器延迟生成；日志级别和录制均关闭时不生成临时 FString，只有录制时也不构造完整日志 Context。取消、超时、TargetData 中断和 Montage 异常使用 cancelled EndAbility，正常完成仍走原有完成路径。
+- Traversal TargetData 在读包时检查 Source/Action 上界、有限非负 StartTime 和有限正 PlayRate，序列化末尾保留归档错误检查。

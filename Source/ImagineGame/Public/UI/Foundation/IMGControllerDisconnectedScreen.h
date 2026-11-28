@@ -23,6 +23,7 @@ public:
 	
 protected:
 	virtual void NativeOnActivated() override;
+	virtual void NativeOnDeactivated() override;
 
 	virtual void HandleChangeUserClicked();
 

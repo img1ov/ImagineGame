@@ -141,16 +141,24 @@ struct IMAGINEGAME_API FIMGCameraShakeState
 
 private:
 	enum class EPhase : uint8 { Stopped, PreDelay, Attack, Decay, Hold, Release };
-	void StartEnvelope(int32 Index, const FIMGCameraShakeEnvelopeSettings& Settings, double InitialLevel);
-	void UpdateEnvelope(int32 Index, double DeltaTime, const FIMGCameraShakeEnvelopeSettings& Settings);
+	struct FEnvelopeRuntime
+	{
+		double Level = 1.0;
+		double ReleaseStartLevel = 1.0;
+		double PhaseTime = 0.0;
+		EPhase Phase = EPhase::Hold;
+	};
+	struct FOscillatorRuntime
+	{
+		double Angle = 0.0;
+		double DecayAngle = 0.0;
+		FEnvelopeRuntime Envelope;
+	};
+	void StartEnvelope(FEnvelopeRuntime& Envelope, const FIMGCameraShakeEnvelopeSettings& Settings, double InitialLevel);
+	void UpdateEnvelope(FEnvelopeRuntime& Envelope, double DeltaTime, const FIMGCameraShakeEnvelopeSettings& Settings);
 
-	TArray<double> Angles;
-	TArray<double> DecayAngles;
-	// Index zero is the overall envelope; component envelopes follow in pattern order.
-	TArray<double> EnvelopeLevels;
-	TArray<double> ReleaseStartLevels;
-	TArray<double> PhaseTimes;
-	TArray<EPhase> Phases;
+	FEnvelopeRuntime OverallEnvelope;
+	TArray<FOscillatorRuntime, TInlineAllocator<4>> Oscillators;
 	bool bActive = false;
 	bool bHasOverallEnvelope = false;
 };

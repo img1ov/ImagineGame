@@ -16,13 +16,15 @@ struct FObjectKey;
  *
  * Game-specific manager for gameplay cues
  */
-UCLASS()
+UCLASS(Config=Game)
 class UIMGGameplayCueManager : public UGameplayCueManager
 {
 	GENERATED_BODY()
 	
 public:
-	
+	UPROPERTY(Config)
+	TArray<FName> AdditionalAlwaysLoadedCueTags;
+
 	UIMGGameplayCueManager(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 	
 	static UIMGGameplayCueManager* Get();

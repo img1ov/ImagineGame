@@ -1,6 +1,7 @@
 
 #include "Settings/IMGSettingsLocal.h"
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Engine/World.h"
 #include "Misc/App.h"
@@ -25,7 +26,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGSettingsLocal)
 
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_Platform_Trait_BinauralSettingControlledByOS, "Platform.Trait.BinauralSettingControlledByOS");
 
 namespace PerfStatTags
 {
@@ -150,8 +150,9 @@ public:
 	{
 		UpdateCache();
 
-		for (const FLimitPair& Pair : Thresholds)
+		for (int32 Index = Thresholds.Num() - 1; Index >= 0; --Index)
 		{
+			const FLimitPair& Pair = Thresholds[Index];
 			if (TestValue >= Pair.Limit)
 			{
 				return Pair.Value;
@@ -311,7 +312,7 @@ namespace IMGSettingsHelpers
 		{
 			const bool bAtOrBelowDesiredRate = (TestRate <= FrameRate);
 
-			const int32 LimitQuality = GetApplicableResolutionQualityLimit(TestRate);
+			const int32 LimitQuality = GetApplicableOverallQualityLimit(TestRate);
 			const bool bQualityDoesntExceedLimit = (LimitQuality < 0) || (OverallQuality <= LimitQuality);
 
 			const bool bIsSupported = UIMGSettingsLocal::IsSupportedMobileFramePace(TestRate);
@@ -905,7 +906,11 @@ void UIMGSettingsLocal::RemapMobileResolutionQuality(int32 FromFPS, int32 ToFPS)
 	GetResolutionScaleInformationEx(CurrentScaleNormalized, CurrentScaleValue, MinScaleValue, MaxScaleValue);
 	float FromMaxMobileResQuality = IMGSettingsHelpers::GetApplicableResolutionQualityLimit(FromFPS);
 	float ToMaxMobileResQuality = IMGSettingsHelpers::GetApplicableResolutionQualityLimit(ToFPS);
-	float FromMobileScaledNormalizedValue = (CurrentScaleValue - MinScaleValue) / (FromMaxMobileResQuality - MinScaleValue);
+	FromMaxMobileResQuality = FromMaxMobileResQuality < 0.f ? MaxScaleValue : FMath::Clamp(FromMaxMobileResQuality, MinScaleValue, MaxScaleValue);
+	ToMaxMobileResQuality = ToMaxMobileResQuality < 0.f ? MaxScaleValue : FMath::Clamp(ToMaxMobileResQuality, MinScaleValue, MaxScaleValue);
+	const float SourceRange = FromMaxMobileResQuality - MinScaleValue;
+	const float FromMobileScaledNormalizedValue = SourceRange > KINDA_SMALL_NUMBER
+		? FMath::Clamp((CurrentScaleValue - MinScaleValue) / SourceRange, 0.f, 1.f) : 0.f;
 	float ToResQuality = FMath::Lerp(MinScaleValue, ToMaxMobileResQuality, FromMobileScaledNormalizedValue);
 
 	UE_LOG(LogConsoleResponse, Log, TEXT("Remap mobile resolution quality %f, %f, (%d,%d)"), CurrentScaleValue, ToResQuality, FromFPS, ToFPS);
@@ -921,61 +926,6 @@ FString UIMGSettingsLocal::GetDesiredDeviceProfileQualitySuffix() const
 void UIMGSettingsLocal::SetDesiredDeviceProfileQualitySuffix(const FString& InDesiredSuffix)
 {
 	DesiredUserChosenDeviceProfileSuffix = InDesiredSuffix;
-}
-
-void UIMGSettingsLocal::SetHeadphoneModeEnabled(bool bEnabled)
-{
-	if (CanModifyHeadphoneModeEnabled())
-	{
-		static IConsoleVariable* BinauralSpatializationDisabledCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("au.DisableBinauralSpatialization"));
-		if (BinauralSpatializationDisabledCVar)
-		{
-			BinauralSpatializationDisabledCVar->Set(!bEnabled, ECVF_SetByGameSetting);
-
-			// Only save settings if the setting actually changed
-			if (bUseHeadphoneMode != bEnabled)
-			{
-				bUseHeadphoneMode = bEnabled;
-				SaveSettings();
-			}
-		}
-	}
-}
-
-bool UIMGSettingsLocal::IsHeadphoneModeEnabled() const
-{
-	return bUseHeadphoneMode;
-}
-
-bool UIMGSettingsLocal::CanModifyHeadphoneModeEnabled() const
-{
-	static IConsoleVariable* BinauralSpatializationDisabledCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("au.DisableBinauralSpatialization"));
-	const bool bHRTFOptionAvailable = BinauralSpatializationDisabledCVar && ((BinauralSpatializationDisabledCVar->GetFlags() & EConsoleVariableFlags::ECVF_SetByMask) <= EConsoleVariableFlags::ECVF_SetByGameSetting);
-
-	const bool bBinauralSettingControlledByOS = IMGSettingsHelpers::HasPlatformTrait(TAG_Platform_Trait_BinauralSettingControlledByOS);
-
-	return bHRTFOptionAvailable && !bBinauralSettingControlledByOS;
-}
-
-bool UIMGSettingsLocal::IsHDRAudioModeEnabled() const
-{
-	return bUseHDRAudioMode;
-}
-
-void UIMGSettingsLocal::SetHDRAudioModeEnabled(bool bEnabled)
-{
-	bUseHDRAudioMode = bEnabled;
-
-	if (GEngine)
-	{
-		if (const UWorld* World = GEngine->GetCurrentPlayWorld())
-		{
-			if (UIMGAudioMixEffectsSubsystem* IMGAudioMixEffectsSubsystem = World->GetSubsystem<UIMGAudioMixEffectsSubsystem>())
-			{
-				IMGAudioMixEffectsSubsystem->ApplyDynamicRangeEffectsChains(bEnabled);
-			}
-		}
-	}
 }
 
 bool UIMGSettingsLocal::CanRunAutoBenchmark() const
@@ -1017,199 +967,6 @@ void UIMGSettingsLocal::RunAutoBenchmark(bool bSaveImmediately)
 void UIMGSettingsLocal::ApplyScalabilitySettings()
 {
 	Scalability::SetQualityLevels(ScalabilityQuality);
-}
-
-float UIMGSettingsLocal::GetOverallVolume() const
-{
-	return OverallVolume;
-}
-
-void UIMGSettingsLocal::SetOverallVolume(float InVolume)
-{
-	// Cache the incoming volume value
-	OverallVolume = InVolume;
-
-	// Check to see if references to the control buses and control bus mixes have been loaded yet
-	// Will likely need to be loaded if this function is the first time a setter has been called from the UI
-	if (!bSoundControlBusMixLoaded)
-	{
-		LoadUserControlBusMix();
-	}
-
-	// Ensure it's been loaded before continuing
-	ensureMsgf(bSoundControlBusMixLoaded, TEXT("UserControlBusMix Settings Failed to Load."));
-
-	// Locate the locally cached bus and set the volume on it
-	if (TObjectPtr<USoundControlBus>* ControlBusDblPtr = ControlBusMap.Find(TEXT("Overall")))
-	{
-		if (USoundControlBus* ControlBusPtr = *ControlBusDblPtr)
-		{
-			SetVolumeForControlBus(ControlBusPtr, OverallVolume);
-		}
-	}
-}
-
-float UIMGSettingsLocal::GetMusicVolume() const
-{
-	return MusicVolume;
-}
-
-void UIMGSettingsLocal::SetMusicVolume(float InVolume)
-{
-	// Cache the incoming volume value
-	MusicVolume = InVolume;
-
-	// Check to see if references to the control buses and control bus mixes have been loaded yet
-	// Will likely need to be loaded if this function is the first time a setter has been called from the UI
-	if (!bSoundControlBusMixLoaded)
-	{
-		LoadUserControlBusMix();
-	}
-
-	// Ensure it's been loaded before continuing
-	ensureMsgf(bSoundControlBusMixLoaded, TEXT("UserControlBusMix Settings Failed to Load."));
-
-	// Locate the locally cached bus and set the volume on it
-	if (TObjectPtr<USoundControlBus>* ControlBusDblPtr = ControlBusMap.Find(TEXT("Music")))
-	{
-		if (USoundControlBus* ControlBusPtr = *ControlBusDblPtr)
-		{
-			SetVolumeForControlBus(ControlBusPtr, MusicVolume);
-		}
-	}
-}
-
-float UIMGSettingsLocal::GetSoundFXVolume() const
-{
-	return SoundFXVolume;
-}
-
-void UIMGSettingsLocal::SetSoundFXVolume(float InVolume)
-{
-	// Cache the incoming volume value
-	SoundFXVolume = InVolume;
-
-	// Check to see if references to the control buses and control bus mixes have been loaded yet
-	// Will likely need to be loaded if this function is the first time a setter has been called from the UI
-	if (!bSoundControlBusMixLoaded)
-	{
-		LoadUserControlBusMix();
-	}
-
-	// Ensure it's been loaded before continuing
-	ensureMsgf(bSoundControlBusMixLoaded, TEXT("UserControlBusMix Settings Failed to Load."));
-
-	// Locate the locally cached bus and set the volume on it
-	if (TObjectPtr<USoundControlBus>* ControlBusDblPtr = ControlBusMap.Find(TEXT("SoundFX")))
-	{
-		if (USoundControlBus* ControlBusPtr = *ControlBusDblPtr)
-		{
-			SetVolumeForControlBus(ControlBusPtr, SoundFXVolume);
-		}
-	}
-}
-
-float UIMGSettingsLocal::GetDialogueVolume() const
-{
-	return DialogueVolume;
-}
-
-void UIMGSettingsLocal::SetDialogueVolume(float InVolume)
-{
-	// Cache the incoming volume value
-	DialogueVolume = InVolume;
-
-	// Check to see if references to the control buses and control bus mixes have been loaded yet
-	// Will likely need to be loaded if this function is the first time a setter has been called from the UI
-	if (!bSoundControlBusMixLoaded)
-	{
-		LoadUserControlBusMix();
-	}
-
-	// Ensure it's been loaded before continuing
-	ensureMsgf(bSoundControlBusMixLoaded, TEXT("UserControlBusMix Settings Failed to Load."));
-
-	// Locate the locally cached bus and set the volume on it
-	if (TObjectPtr<USoundControlBus>* ControlBusDblPtr = ControlBusMap.Find(TEXT("Dialogue")))
-	{
-		if (USoundControlBus* ControlBusPtr = *ControlBusDblPtr)
-		{
-			SetVolumeForControlBus(ControlBusPtr, DialogueVolume);
-		}
-	}
-}
-
-float UIMGSettingsLocal::GetVoiceChatVolume() const
-{
-	return VoiceChatVolume;
-}
-
-void UIMGSettingsLocal::SetVoiceChatVolume(float InVolume)
-{
-	// Cache the incoming volume value
-	VoiceChatVolume = InVolume;
-
-	// Check to see if references to the control buses and control bus mixes have been loaded yet
-	// Will likely need to be loaded if this function is the first time a setter has been called from the UI
-	if (!bSoundControlBusMixLoaded)
-	{
-		LoadUserControlBusMix();
-	}
-
-	// Ensure it's been loaded before continuing
-	ensureMsgf(bSoundControlBusMixLoaded, TEXT("UserControlBusMix Settings Failed to Load."));
-
-	// Locate the locally cached bus and set the volume on it
-	if (TObjectPtr<USoundControlBus>* ControlBusDblPtr = ControlBusMap.Find(TEXT("VoiceChat")))
-	{
-		if (USoundControlBus* ControlBusPtr = *ControlBusDblPtr)
-		{
-			SetVolumeForControlBus(ControlBusPtr, VoiceChatVolume);
-		}
-	}
-}
-
-void UIMGSettingsLocal::SetVolumeForControlBus(USoundControlBus* InSoundControlBus, float InVolume)
-{
-	// Check to see if references to the control buses and control bus mixes have been loaded yet
-	// Will likely need to be loaded if this function is the first time a setter has been called
-	if (!bSoundControlBusMixLoaded)
-	{
-		LoadUserControlBusMix();
-	}
-
-	// Ensure it's been loaded before continuing
-	ensureMsgf(bSoundControlBusMixLoaded, TEXT("UserControlBusMix Settings Failed to Load."));
-
-	// Assuming everything has been loaded correctly, we retrieve the world and use AudioModulationStatics to update the Control Bus Volume values and
-	// apply the settings to the cached User Control Bus Mix
-	if (GEngine && InSoundControlBus && bSoundControlBusMixLoaded)
-	{
-			if (const UWorld* AudioWorld = GEngine->GetCurrentPlayWorld())
-			{
-				ensureMsgf(ControlBusMix, TEXT("Control Bus Mix failed to load."));
-
-				// Create and set the Control Bus Mix Stage Parameters
-				FSoundControlBusMixStage UpdatedControlBusMixStage;
-				UpdatedControlBusMixStage.Bus = InSoundControlBus;
-				UpdatedControlBusMixStage.Value.TargetValue = InVolume;
-				UpdatedControlBusMixStage.Value.AttackTime = 0.01f;
-				UpdatedControlBusMixStage.Value.ReleaseTime = 0.01f;
-
-				// Add the Control Bus Mix Stage to an Array as the UpdateMix function requires
-				TArray<FSoundControlBusMixStage> UpdatedMixStageArray;
-				UpdatedMixStageArray.Add(UpdatedControlBusMixStage);
-
-				// Modify the matching bus Mix Stage parameters on the User Control Bus Mix
-				UAudioModulationStatics::UpdateMix(AudioWorld, ControlBusMix, UpdatedMixStageArray);
-			}
-	}
-}
-
-void UIMGSettingsLocal::SetAudioOutputDeviceId(const FString& InAudioOutputDeviceId)
-{
-	AudioOutputDeviceId = InAudioOutputDeviceId;
-	OnAudioOutputDeviceChanged.Broadcast(InAudioOutputDeviceId);
 }
 
 void UIMGSettingsLocal::ApplySafeZoneScale()
@@ -1271,10 +1028,7 @@ void UIMGSettingsLocal::ApplyNonResolutionSettings()
 		}
 	}
 
-	if (UCommonInputSubsystem* InputSubsystem = UCommonInputSubsystem::Get(GetTypedOuter<ULocalPlayer>()))
-	{
-		InputSubsystem->SetGamepadInputType(ControllerPlatform);
-	}
+	ApplyControllerPlatform();
 
 	if (bUseHeadphoneMode != bDesiredHeadphoneMode)
 	{
@@ -1335,6 +1089,29 @@ void UIMGSettingsLocal::SetOverallScalabilityLevel(int32 Value)
 	}
 }
 
+void UIMGSettingsLocal::ApplyControllerPlatform()
+{
+	if (!GEngine)
+	{
+		return;
+	}
+	for (const FWorldContext& Context : GEngine->GetWorldContexts())
+	{
+		const UGameInstance* GameInstance = Context.OwningGameInstance;
+		if (!GameInstance)
+		{
+			continue;
+		}
+		for (ULocalPlayer* LocalPlayer : GameInstance->GetLocalPlayers())
+		{
+			if (UCommonInputSubsystem* Input = UCommonInputSubsystem::Get(LocalPlayer))
+			{
+				Input->SetGamepadInputType(ControllerPlatform);
+			}
+		}
+	}
+}
+
 void UIMGSettingsLocal::SetControllerPlatform(const FName InControllerPlatform)
 {
 	if (ControllerPlatform != InControllerPlatform)
@@ -1342,130 +1119,13 @@ void UIMGSettingsLocal::SetControllerPlatform(const FName InControllerPlatform)
 		ControllerPlatform = InControllerPlatform;
 
 		// Apply the change to the common input subsystem so that we refresh any input icons we're using.
-		if (UCommonInputSubsystem* InputSubsystem = UCommonInputSubsystem::Get(GetTypedOuter<ULocalPlayer>()))
-		{
-			InputSubsystem->SetGamepadInputType(ControllerPlatform);
-		}
+		ApplyControllerPlatform();
 	}
 }
 
 FName UIMGSettingsLocal::GetControllerPlatform() const
 {
 	return ControllerPlatform;
-}
-
-void UIMGSettingsLocal::LoadUserControlBusMix()
-{
-	if (GEngine)
-	{
-		if (const UWorld* World = GEngine->GetCurrentPlayWorld())
-		{
-			if (const UIMGAudioSettings* IMGAudioSettings = GetDefault<UIMGAudioSettings>())
-			{
-				USoundControlBus* OverallControlBus = nullptr;
-				USoundControlBus* MusicControlBus = nullptr;
-				USoundControlBus* SoundFXControlBus = nullptr;
-				USoundControlBus* DialogueControlBus = nullptr;
-				USoundControlBus* VoiceChatControlBus = nullptr;
-
-				ControlBusMap.Empty();
-
-				if (UObject* ObjPath = IMGAudioSettings->OverallVolumeControlBus.TryLoad())
-				{
-					if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-					{
-						OverallControlBus = SoundControlBus;
-						ControlBusMap.Add(TEXT("Overall"), OverallControlBus);
-					}
-					else
-					{
-						ensureMsgf(SoundControlBus, TEXT("Overall Control Bus reference missing from IMG Audio Settings."));
-					}
-				}
-
-				if (UObject* ObjPath = IMGAudioSettings->MusicVolumeControlBus.TryLoad())
-				{
-					if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-					{
-						MusicControlBus = SoundControlBus;
-						ControlBusMap.Add(TEXT("Music"), MusicControlBus);
-					}
-					else
-					{
-						ensureMsgf(SoundControlBus, TEXT("Music Control Bus reference missing from IMG Audio Settings."));
-					}
-				}
-
-				if (UObject* ObjPath = IMGAudioSettings->SoundFXVolumeControlBus.TryLoad())
-				{
-					if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-					{
-						SoundFXControlBus = SoundControlBus;
-						ControlBusMap.Add(TEXT("SoundFX"), SoundFXControlBus);
-					}
-					else
-					{
-						ensureMsgf(SoundControlBus, TEXT("SoundFX Control Bus reference missing from IMG Audio Settings."));
-					}
-				}
-
-				if (UObject* ObjPath = IMGAudioSettings->DialogueVolumeControlBus.TryLoad())
-				{
-					if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-					{
-						DialogueControlBus = SoundControlBus;
-						ControlBusMap.Add(TEXT("Dialogue"), DialogueControlBus);
-					}
-					else
-					{
-						ensureMsgf(SoundControlBus, TEXT("Dialogue Control Bus reference missing from IMG Audio Settings."));
-					}
-				}
-
-				if (UObject* ObjPath = IMGAudioSettings->VoiceChatVolumeControlBus.TryLoad())
-				{
-					if (USoundControlBus* SoundControlBus = Cast<USoundControlBus>(ObjPath))
-					{
-						VoiceChatControlBus = SoundControlBus;
-						ControlBusMap.Add(TEXT("VoiceChat"), VoiceChatControlBus);
-					}
-					else
-					{
-						ensureMsgf(SoundControlBus, TEXT("VoiceChat Control Bus reference missing from IMG Audio Settings."));
-					}
-				}
-
-				if (UObject* ObjPath = IMGAudioSettings->UserSettingsControlBusMix.TryLoad())
-				{
-					if (USoundControlBusMix* SoundControlBusMix = Cast<USoundControlBusMix>(ObjPath))
-					{
-						ControlBusMix = SoundControlBusMix;
-
-						const FSoundControlBusMixStage OverallControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, OverallControlBus, OverallVolume);
-						const FSoundControlBusMixStage MusicControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, MusicControlBus, MusicVolume);
-						const FSoundControlBusMixStage SoundFXControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, SoundFXControlBus, SoundFXVolume);
-						const FSoundControlBusMixStage DialogueControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, DialogueControlBus, DialogueVolume);
-						const FSoundControlBusMixStage VoiceChatControlBusMixStage = UAudioModulationStatics::CreateBusMixStage(World, VoiceChatControlBus, VoiceChatVolume);
-
-						TArray<FSoundControlBusMixStage> ControlBusMixStageArray;
-						ControlBusMixStageArray.Add(OverallControlBusMixStage);
-						ControlBusMixStageArray.Add(MusicControlBusMixStage);
-						ControlBusMixStageArray.Add(SoundFXControlBusMixStage);
-						ControlBusMixStageArray.Add(DialogueControlBusMixStage);
-						ControlBusMixStageArray.Add(VoiceChatControlBusMixStage);
-
-						UAudioModulationStatics::UpdateMix(World, ControlBusMix, ControlBusMixStageArray);
-
-						bSoundControlBusMixLoaded = true;
-					}
-					else
-					{
-						ensureMsgf(SoundControlBusMix, TEXT("User Settings Control Bus Mix reference missing from IMG Audio Settings."));
-					}
-				}
-			}
-		}
-	}
 }
 
 void UIMGSettingsLocal::OnAppActivationStateChanged(bool bIsActive)

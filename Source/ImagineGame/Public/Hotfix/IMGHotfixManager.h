@@ -16,7 +16,7 @@ public:
 	FOnPendingGameHotfix OnPendingGameHotfixChanged;
 
 	UIMGHotfixManager();
-	virtual ~UIMGHotfixManager();
+	virtual void BeginDestroy() override;
 
 	void RequestPatchAssetsFromIniFiles();
 

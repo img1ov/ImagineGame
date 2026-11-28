@@ -26,6 +26,7 @@ bool FIMGGameplayAbilityTargetData_SingleTargetHit::NetSerialize(FArchive& Ar, c
 	FGameplayAbilityTargetData_SingleTargetHit::NetSerialize(Ar, Map, bOutSuccess);
 
 	Ar << CartridgeID;
+	bOutSuccess &= !Ar.IsError();
 
 	return true;
 }

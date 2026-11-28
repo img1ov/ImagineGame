@@ -29,6 +29,12 @@ FReply UIMGTouchRegion::NativeOnTouchEnded(const FGeometry& InGeometry, const FP
 	return Super::NativeOnTouchEnded(InGeometry, InGestureEvent);
 }
 
+void UIMGTouchRegion::NativeDestruct()
+{
+	bShouldSimulateInput = false;
+	Super::NativeDestruct();
+}
+
 void UIMGTouchRegion::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);

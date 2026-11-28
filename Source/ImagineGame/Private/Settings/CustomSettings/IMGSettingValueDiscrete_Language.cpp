@@ -61,7 +61,7 @@ void UIMGSettingValueDiscrete_Language::RestoreToInitial()
 {
 	if (UIMGSettingsShared* Settings = CastChecked<UIMGLocalPlayer>(LocalPlayer)->GetSharedSettings())
 	{
-		Settings->ClearPendingCulture();
+		Settings->ResetCultureToCurrentSettings();
 		NotifySettingChanged(EGameSettingChangeReason::RestoreToInitial);
 	}
 }

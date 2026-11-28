@@ -42,11 +42,12 @@ public:
 private:
 	struct FPerContextData
 	{
+		bool bDeactivating = false;
 		TArray<TSharedPtr<FComponentRequestHandle>> ExtensionRequestHandles;
 		TMap<TWeakObjectPtr<APlayerController>, TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem>> ControllersAddedTo;
 	};
 
-	TMap<FGameFeatureStateChangeContext, FPerContextData> ContextData;
+	TMap<FGameFeatureStateChangeContext, TSharedPtr<FPerContextData>> ContextData;
 	
 	/** Delegate for when the game instance is changed to register IMC's */
 	FDelegateHandle RegisterInputContextMappingsForGameInstanceHandle;

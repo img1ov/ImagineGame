@@ -8,6 +8,8 @@
 #include "Widgets/Accessibility/SlateWidgetAccessibleTypes.h"
 #include "Widgets/SLeafWidget.h"
 
+class UIMGWeaponStateComponent;
+class APlayerController;
 class FPaintArgs;
 class FSlateRect;
 class FSlateWindowElementList;
@@ -68,4 +70,6 @@ private:
 
 	/** Player context for the owning HUD */
 	FLocalPlayerContext MyContext;
+	TWeakObjectPtr<APlayerController> CachedController;
+	TWeakObjectPtr<UIMGWeaponStateComponent> CachedWeaponState;
 };

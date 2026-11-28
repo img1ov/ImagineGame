@@ -1,6 +1,7 @@
 
 
 #include "Player/IMGPlayerState.h"
+#include "GameModes/IMGGameState.h"
 
 #include "Character/IMGPawnExtensionComponent.h"
 #include "Engine/World.h"
@@ -103,7 +104,8 @@ void AIMGPlayerState::PostInitializeComponents()
 	{
 		AGameStateBase* GameState = GetWorld()->GetGameState();
 		check(GameState);
-		UIMGExperienceManagerComponent* ExperienceComponent = GameState->FindComponentByClass<UIMGExperienceManagerComponent>();
+		const AIMGGameState* IMGState = Cast<AIMGGameState>(GameState);
+		UIMGExperienceManagerComponent* ExperienceComponent = IMGState ? IMGState->GetExperienceManagerComponent() : nullptr;
 		check(ExperienceComponent);
 
 		ExperienceComponent->CallOrRegister_OnExperienceLoaded(FOnIMGExperienceLoaded::FDelegate::CreateUObject(this, &ThisClass::OnExperienceLoaded));

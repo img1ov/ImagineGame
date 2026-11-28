@@ -42,7 +42,7 @@ EIMGPlayerStartLocationOccupancy AIMGPlayerStart::GetLocationOccupancy(AControll
 
 bool AIMGPlayerStart::IsClaimed() const
 {
-	return ClaimingController != nullptr;
+	return IsValid(ClaimingController) && !ClaimingController->IsActorBeingDestroyed();
 }
 
 bool AIMGPlayerStart::TryClaim(AController* OccupyingController)
@@ -61,7 +61,8 @@ bool AIMGPlayerStart::TryClaim(AController* OccupyingController)
 
 void AIMGPlayerStart::CheckUnclaimed()
 {
-	if (ClaimingController != nullptr && ClaimingController->GetPawn() != nullptr && GetLocationOccupancy(ClaimingController) == EIMGPlayerStartLocationOccupancy::Empty)
+	if (!IsValid(ClaimingController) || ClaimingController->IsActorBeingDestroyed() ||
+		(ClaimingController->GetPawn() && GetLocationOccupancy(ClaimingController) == EIMGPlayerStartLocationOccupancy::Empty))
 	{
 		ClaimingController = nullptr;
 		if (UWorld* World = GetWorld())

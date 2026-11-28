@@ -172,7 +172,7 @@ void UIMGPawnExtensionComponent::InitializeAbilitySystem(UIMGAbilitySystemCompon
 	AbilitySystemComponent = InASC;
 	AbilitySystemComponent->InitAbilityActorInfo(InOwnerActor, Pawn);
 
-	if (ensure(PawnData))
+	if (PawnData)
 	{
 		InASC->SetTagRelationshipMapping(PawnData->TagRelationshipMapping);
 	}
@@ -217,6 +217,12 @@ void UIMGPawnExtensionComponent::HandleControllerChanged()
 {
 	if (AbilitySystemComponent && (AbilitySystemComponent->GetAvatarActor() == GetPawnChecked<APawn>()))
 	{
+		if (!ensure(AbilitySystemComponent->AbilityActorInfo.IsValid()))
+		{
+			UninitializeAbilitySystem();
+			CheckDefaultInitialization();
+			return;
+		}
 		ensure(AbilitySystemComponent->AbilityActorInfo->OwnerActor == AbilitySystemComponent->GetOwnerActor());
 		if (AbilitySystemComponent->GetOwnerActor() == nullptr)
 		{
@@ -276,7 +282,10 @@ void UIMGPawnExtensionComponent::OnRegister()
 	Super::OnRegister();
 	
 	const APawn* Pawn = GetPawn<APawn>();
-	ensureAlwaysMsgf((Pawn != nullptr), TEXT("UIMGPawnExtensionComponent on [%s] can only be added to Pawn actors."), *GetNameSafe(GetOwner()));
+	if (!ensureAlwaysMsgf(Pawn, TEXT("UIMGPawnExtensionComponent on [%s] can only be added to Pawn actors."), *GetNameSafe(GetOwner())))
+	{
+		return;
+	}
 
 	TArray<UActorComponent*> PawnExtensionComponents;
 	Pawn->GetComponents(UIMGPawnExtensionComponent::StaticClass(), PawnExtensionComponents);

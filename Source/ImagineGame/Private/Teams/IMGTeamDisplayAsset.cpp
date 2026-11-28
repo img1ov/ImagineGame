@@ -21,7 +21,7 @@ void UIMGTeamDisplayAsset::ApplyToMaterial(UMaterialInstanceDynamic* Material)
 
 		for (const auto& KVP : ColorParameters)
 		{
-			Material->SetVectorParameterValue(KVP.Key, FVector(KVP.Value));
+			Material->SetVectorParameterValue(KVP.Key, KVP.Value);
 		}
 
 		for (const auto& KVP : TextureParameters)
@@ -33,35 +33,23 @@ void UIMGTeamDisplayAsset::ApplyToMaterial(UMaterialInstanceDynamic* Material)
 
 void UIMGTeamDisplayAsset::ApplyToMeshComponent(UMeshComponent* MeshComponent)
 {
-	if (MeshComponent)
+	if (!IsValid(MeshComponent) || (ScalarParameters.IsEmpty() && ColorParameters.IsEmpty() && TextureParameters.IsEmpty()))
 	{
-		for (const auto& KVP : ScalarParameters)
+		return;
+	}
+	const TArray<UMaterialInterface*> Materials = MeshComponent->GetMaterials();
+	for (int32 Index = 0; Index < Materials.Num(); ++Index)
+	{
+		if (!Materials[Index])
 		{
-			MeshComponent->SetScalarParameterValueOnMaterials(KVP.Key, KVP.Value);
+			continue;
 		}
-
-		for (const auto& KVP : ColorParameters)
+		UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Materials[Index]);
+		if (!Material)
 		{
-			MeshComponent->SetVectorParameterValueOnMaterials(KVP.Key, FVector(KVP.Value));
+			Material = MeshComponent->CreateAndSetMaterialInstanceDynamic(Index);
 		}
-
-		const TArray<UMaterialInterface*> MaterialInterfaces = MeshComponent->GetMaterials();
-		for (int32 MaterialIndex = 0; MaterialIndex < MaterialInterfaces.Num(); ++MaterialIndex)
-		{
-			if (UMaterialInterface* MaterialInterface = MaterialInterfaces[MaterialIndex])
-			{
-				UMaterialInstanceDynamic* DynamicMaterial = Cast<UMaterialInstanceDynamic>(MaterialInterface);
-				if (!DynamicMaterial)
-				{
-					DynamicMaterial = MeshComponent->CreateAndSetMaterialInstanceDynamic(MaterialIndex);
-				}
-
-				for (const auto& KVP : TextureParameters)
-				{
-					DynamicMaterial->SetTextureParameterValue(KVP.Key, KVP.Value);
-				}
-			}
-		}
+		ApplyToMaterial(Material);
 	}
 }
 

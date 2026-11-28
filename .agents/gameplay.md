@@ -1,6 +1,6 @@
-# Gameplay 框架、UI 与设置
+# Gameplay 框架与生命周期
 
-相关主题：[角色移动](locomotion.md) · [装备](equipment.md) · [武器](weapons.md)。
+相关主题：[普通移动](locomotion.md) · [装备](equipment.md) · [武器](weapons.md) · [UI 与设置](ui-settings.md) · [运行时服务](runtime-services.md)。
 
 ## Experience 与 ASC 生命周期
 
@@ -14,6 +14,8 @@
 - `AIMGCharacter` 实现 `IGameplayCueInterface`，角色蓝图可处理 Cue；独立 Notify 由 GameplayCueManager 的全局 CueSet 分发。
 - 玩家/Bot Controller.OnUnPossess 仅在 ASC Avatar 和 PawnExt 仍匹配旧 Pawn 时调用 PawnExt.UninitializeAbilitySystem；其顺序为取消能力、清输入/Cue → 清 Avatar/ActorInfo → 广播解绑 → 清组件 ASC 引用。取消保留 SurvivesDeath 能力；缺少匹配 PawnExt 时保留原生清 Avatar 路径，旧 Pawn 不得解绑新 Pawn 的 ASC。
 - `UIMGHealthComponent` 发死亡事件，已授予的 `UIMGGameplayAbility_Death` 控制开始/结束，Character 在结束后销毁；自动重生能力位于 `ShooterCoreRuntime/GameModes`。
+- GameState 的 FPS 数值按 0.5 秒采样；保留 Actor/蓝图原有 Tick 合同。Experience 的本地设置通知按运行时 NetMode 排除专服，不仅依赖 UE_SERVER 编译宏。
+- Experience 查询通过 AIMGGameState.GetExperienceManagerComponent 访问其固定子对象，不重复扫描 GameState 组件。
 
 ## ASC 源码组织与共享接口
 
@@ -21,6 +23,7 @@
 - TryActivateGrantedAbilityByClass / ByInputTag 共用匹配入口，输出先清空；返回值表示 GAS 接受激活请求，包含同步结束或等待远端执行，不保证调用返回时仍有活动实例。取消/激活回调后核对 Avatar/输入代次；需要活动状态时另查询实例。
 - Runtime AttributeSet 变更按对象身份序列检测，不只比较数量；先发布新身份缓存再广播，避免监听器同步增删重入。GetAbilityTargetData 查询先 Clear 输出，缓存缺失不保留调用方上一次结果。GA TagRequirement 临时容器改为局部，避免静态共享容器被重入污染。
 - 本次不实施连招输入缓冲、RPC Batcher、同帧输入优先级或 Montage 段切换业务；共享任务的生命周期修正不代表连招系统已实现。Ragdoll 业务与待做见 [Ragdoll](ragdoll.md)。
+- GameplayCue 的启动策略由只读 CVar IMG.GameplayCue.LoadMode 控制（0 upfront、1 游戏按引用预载、2 所有环境按引用预载），默认 0；AlwaysLoaded Tag 从 Manager 的 Game 配置读取。DynamicTag 添加返回原生效果句柄，来源按 RemoveActiveGameplayEffect 精确释放；按 Tag 全量移除保留 Cheat 覆盖语义。
 
 ## 能力输入绑定
 
@@ -56,26 +59,22 @@
 - PlayerState 在 Experience 回调中首次认领，只有服务端首次 SetPawnData 授予 AbilitySets；已加载时注册立即回调，普通 SpawnActor 返回后再覆盖已太晚。后续生成、出生点体型检查及重生复用已认领数据，切换不同 PawnData 须另行设计。
 - GameMode 按 PawnData.PawnClass 生成，在 FinishSpawning 前写入 PawnExt；Pawn 仍须装配 PawnExt/Hero 等组件。初始化沿 Spawned → DataAvailable → DataInitialized → GameplayReady；Bot 只跳过玩家输入条件与绑定。
 - 网络复用 PawnExt.PawnData、Pawn.PlayerState 与 GAS；客户端由 OnRep_PawnData、OnRep_PlayerState 等推进初始化，模拟代理不要求 AIController。晚注册用 RegisterAndCall；IMGAbilitiesReady 仅在服务端 SetPawnData 发送，本机 OnAbilitySystemInitialized 不保证能力/属性已复制齐全。
-- 独立敌人 AI 可用 Pawn 自持 ASC 或其他体系。AIMGCharacterWithAbilities 虽自持 ASC，仍继承 PawnExt，自行 InitAbilityActorInfo 不会自动推进至 GameplayReady。
-
-## UI 与设置
-
-- `IMGNumberPopComponent_MeshText::LiveComponents` 保存受 GC 跟踪的 PoolMesh 键，回收时重新查 PooledComponentMap，不跨帧保存 Map 元素地址；按实际 ReleaseTime 回收并重设最早计时器，支持运行中调整寿命。MeshText/NiagaraText 在 EndPlay 销毁自行创建的表现组件，MeshText 同时释放计时器和池。Niagara 请求先验证 Style/Asset/World，并过滤远端 Controller；MeshText 校验寿命、材质指针和参数数组边界。
-- `IMGPerformanceStatSubsystem` 的采样缓存为独立共享对象，Tracker 建立时预建全部 Stat 的环形缓存，GetCachedStatData 返回只读共享引用；Slate 只持弱引用并在绘制时 Pin，Map 扩容不影响地址，Tracker 释放后图表停止取样。Subsystem 的 Tracker 空值、UMG/Slate 未建立及图表无效 Y 上限均有守卫，绘制点数组由每个 Slate 实例复用。
-- `UIMGPerfStatGraph` 在 UObject 控件侧保留颜色、Y 上限、缩放和采样弱引用，RebuildWidget 恢复到新 Slate；Slate 未建立时调用 setter 不丢失设置。父 `UIMGPerfStatWidgetBase` 保留最近一次 UpdateGraphData 的缩放，NativeConstruct 不覆盖蓝图 Construct 已指定的比例；NativeDestruct 清采样引用与 Subsystem 缓存，再交给原生/蓝图 Destruct。
-
-- UI 可订阅快捷栏 SlotsChanged/ActiveIndexChanged、生命/死亡委托；装弹提供开始/结束事件，自动重生提供可配置消息 Tag。
-- GameSettings.UGameSettingDetailView 通过 HandleCurrentSettingChanged 订阅当前 Setting 的变化并刷新描述/动态详情；DLC Registry 定时变更沿同一路径，不另轮询。
-- 切换/清空 Setting、NativeDestruct 时退订；NativeConstruct 保留当前选中项并重建详情/扩展。切换、清空、关闭、释放 Slate 均取消并清空扩展异步句柄；完成/装配回调复核当前 Setting，避免旧请求或重入回填过期控件。
+- 独立敌人 AI 可用 Pawn 自持 ASC 或其他体系。AIMGCharacterWithAbilities 将自持 ASC 经 PawnExt.InitializeAbilitySystem 接入角色 Health/Tag 初始化；没有 PawnData 时不安装 TagRelationshipMapping。完整 InitState/Locomotion Ready 仍需对应 PawnData/组件装配，不能由 ASC 初始化凭空补齐。
+- PlayerSpawning 在 Uninitialize 退订 LevelAdded/ActorSpawned；PlayerStart 不让失效 Controller 保留占位；PlayerController 只在权威端更新复制视角，并在更换玩家/EndPlay 退订设置。NoTeam 不被 Bot 判为友军。
 
 ## 交互与队伍边界
 
 - `Public/Physics/IMGCollisionChannels.h` 当前将 Interaction 与 Traversal 同时映射为 `ECC_GameTraceChannel1`；`Config/DefaultEngine.ini` 将其配置为 Traversable、默认 Block。拆分交互通道须同步处理配置及交互目标响应，不能仅替换宏；既有资产/实例响应尚未核对。
-- `AbilityTask_GrantNearbyInteraction` 以 Task 自身为授予能力的 SourceObject，按能力类缓存句柄；查询只增加，离开范围不撤销，OnDestroy 仅清扫描计时器。调整回收须先明确共享能力与授予来源的所有权。
+- AbilityTask_GrantNearbyInteraction 仅在权威端扫描，以所属 Ability 为 SourceObject；每轮取附近目标所需能力类的并集，只回收本 Task 保存的授予句柄。离开范围及 OnDestroy 通过 SetRemoveAbilityOnEnd 释放，当前执行可结束后退休。Task 在 GiveAbility 前保存 Spec.Handle，覆盖同步结束回调。等待交互目标时使用目标 ASC 的 ActorInfo 做 CanActivate，Bot 缺少 PlayerController 时回退 Avatar 前向，不触发 check。
 - `IMGTeamSubsystem::CanCauseDamage` 先拒绝无效 Instigator/Target；允许自伤时只接受同一有效对象或同一非空 PlayerState。不同对象都没有 PlayerState 时继续走原队伍规则，不以 null == null 放行。
+- TeamMap 只保存存活 TeamInfo；显示资产委托位于独立表，订阅未生成的 TeamId 不创建队伍。PublicInfo 移除清 DisplayAsset，公私 Info 均移除后删除队伍；CompareTeams 直接接受队伍接口对象。颜色观察节点保存实际 Subsystem 并在取消/切队/切 World 时退订；队伍 Cheat 只接同 World 且不重复添加。
+- 队伍材质颜色经 FLinearColor 写入保留 Alpha；仅有可应用参数时创建 MID。TeamCreation 在 EndPlay 退订 Experience/GameMode，忽略未配置队伍的计数并处理生成失败。
 
 ## 基础组件与 GameFeature 生命周期
 
 - `IMGHealthComponent::InitializeWithAbilitySystem` 先验证 ASC 和 HealthSet，再提交两个成员及委托；缺 HealthSet 的失败不留下半初始化状态，后续可再次调用。初始化和清理的同步属性/Tag/业务回调后以绑定代次校验，避免旧调用继续访问已解绑或重建的 HealthSet。当前仍由既有装配链发起初始化，没有新增属性晚到轮询或自动重试。
 - `GameFeatureAction_AddAbilities::AddToWorld` 的扩展委托保存原始 AbilitiesList 下标；ActorClass 空行不会压缩后续索引。现有同 Actor 多条授予配置的行为不因此改变。
 - `GameFeatureAction_AddInputContextMapping` 在激活上下文中保存 Controller → 实际 EnhancedInputSubsystem 弱引用，重复 ExtensionAdded 不重复增加映射；BindInputsNow 先成对移除再重加。退出使用保存的 Subsystem，即使 Controller 已失去 LocalPlayer 或失效也可释放映射，不在未实际加入时误删。跨来源共享 IMC 仍遵循资产原生 RegistrationTrackingMode（默认 Untracked；CountRegistrations 才提供引擎引用计数）。
+- WorldAction 的 ContextData 以共享的原生上下文保证同步回调期间记录有效；Deactivating 先从注册表移除并标记退出，再清本方委托/输入/能力/布局。晚回调只 Find 活跃上下文，不能 FindOrAdd 重新创建已退出状态。
+- AddAbilities 的 Actor/AttributeSet/ASC 均用弱引用；每个 Actor 的授予记录在第一项授予前发布，GAS 回调后核对仍属该记录。回收先移出记录/句柄再调用 GAS；AbilitySet 使用栈上 Handles 接收，避免将可失效的数组元素地址交给同步授予回调。
+- AddWidgets 按 HUD 幂等装配；Reset 同时 Deactivate 布局和 Unregister 扩展。UI 构造/停用可以同步卸载 Feature，返回后复核记录并回滚刚创建的内容。

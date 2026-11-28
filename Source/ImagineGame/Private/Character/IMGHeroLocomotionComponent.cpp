@@ -109,7 +109,7 @@ void UIMGHeroLocomotionComponent::RefreshRequestFromTags()
 void UIMGHeroLocomotionComponent::ExtendMovementContext(FMovementSimulationContext& Context) const
 {
 	Context.Parameters.SetNum(LocomotionParameterCount + 1);
-	Context.Parameters[LocomotionParameterCount] = bJustLanded ? 1.f : 0.f;
+	Context.Parameters[LocomotionParameterCount].Value = bJustLanded ? 1.f : 0.f;
 }
 
 bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, const FMovementSimulationContext& Context,
@@ -126,13 +126,13 @@ bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, con
 	InputState.bWantsToStrafe = (Request & HeroMovement::Strafe) != 0;
 	const bool bControllerFacing = InputState.bWantsToAim || InputState.bWantsToStrafe;
 	const bool bCanSprint = InputState.bWantsToSprint && (!bControllerFacing
-		|| FMath::Abs(FMath::FindDeltaAngleDegrees(GetIMGCharacter()->GetActorRotation().Yaw, Input.Rotation().Yaw)) < 50.f);
+		|| (!Input.IsNearlyZero() && FMath::Abs(FMath::FindDeltaAngleDegrees(GetIMGCharacter()->GetActorRotation().Yaw, Input.Rotation().Yaw)) < 50.f));
 	const EGait MoveGait = bCanSprint ? EGait::Sprint : (InputState.bWantsToWalk ? EGait::Walk : EGait::Run);
 	const float Speed = Movement->Velocity.Size2D();
 	const float Map = GetDirectionMap(bControllerFacing);
 	const int32 SpeedParameter = MoveGait == EGait::Walk ? WalkSpeedParameter : (MoveGait == EGait::Sprint ? SprintSpeedParameter : RunSpeedParameter);
 	const FVector& Scale = MoveGait == EGait::Walk ? WalkDirectionScale : (MoveGait == EGait::Sprint ? SprintDirectionScale : RunDirectionScale);
-	OutParameters.MaxWalkSpeed = Context.Parameters[SpeedParameter] * GetDirectionScale(Scale, Map);
+	OutParameters.MaxWalkSpeed = Context.Parameters[SpeedParameter].Value * GetDirectionScale(Scale, Map);
 	OutParameters.MaxWalkSpeedCrouched *= GetDirectionScale(CrouchDirectionScale, Map);
 	OutParameters.bOrientRotationToMovement = !bControllerFacing;
 	OutParameters.bUseControllerDesiredRotation = bControllerFacing;
@@ -146,7 +146,7 @@ bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, con
 		: (MoveGait == EGait::Walk ? 0.5f : 1.f);
 	OutParameters.MaxAcceleration *= AccelerationScale;
 	OutParameters.GroundFriction *= FrictionScale;
-	OutParameters.BrakingDecelerationWalking *= Context.Parameters[LocomotionParameterCount] > 0.f ? 2.5f : 1.f;
+	OutParameters.BrakingDecelerationWalking *= Context.Parameters[LocomotionParameterCount].Value > 0.f ? 2.5f : 1.f;
 	if (!bReplay)
 	{
 		Gait = MoveGait;

@@ -83,17 +83,19 @@ private:
 
 	struct FPerContextData
 	{
+		bool bDeactivating = false;
 		TArray<TSharedPtr<FComponentRequestHandle>> ComponentRequests;
-		TMap<FObjectKey, FPerActorData> ActorData;
+		TMap<FObjectKey, TSharedPtr<FPerActorData>> ActorData;
 	};
 
-	TMap<FGameFeatureStateChangeContext, FPerContextData> ContextData;
+	TMap<FGameFeatureStateChangeContext, TSharedPtr<FPerContextData>> ContextData;
 
 	//~ Begin UGameFeatureAction_WorldActionBase interface
 	virtual void AddToWorld(const FWorldContext& WorldContext, const FGameFeatureStateChangeContext& ChangeContext) override;
 	//~ End UGameFeatureAction_WorldActionBase interface
 
 	void Reset(FPerContextData& ActiveData);
+	void ReleaseWidgets(FPerActorData& ActorData);
 
 	void HandleActorExtension(AActor* Actor, FName EventName, FGameFeatureStateChangeContext ChangeContext);
 

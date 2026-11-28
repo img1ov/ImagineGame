@@ -13,33 +13,44 @@ UIMGDamageLogDebuggerComponent::UIMGDamageLogDebuggerComponent(const FObjectInit
 	: Super(ObjectInitializer)
 {
 	PrimaryComponentTick.bCanEverTick = true;
-	PrimaryComponentTick.SetTickFunctionEnable(true);
+	PrimaryComponentTick.bStartWithTickEnabled = false;
 }
 
 void UIMGDamageLogDebuggerComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
+	if (!UGameplayMessageSubsystem::HasInstance(this))
+	{
+		return;
+	}
 	UGameplayMessageSubsystem& MessageSubsystem = UGameplayMessageSubsystem::Get(this);
 	ListenerHandle = MessageSubsystem.RegisterListener(TAG_IMG_Damage_Message, this, &ThisClass::OnDamageMessage);
 }
 
 void UIMGDamageLogDebuggerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	UGameplayMessageSubsystem& MessageSubsystem = UGameplayMessageSubsystem::Get(this);
-	MessageSubsystem.UnregisterListener(ListenerHandle);
+	ListenerHandle.Unregister();
+	SetComponentTickEnabled(false);
+	DamageLog.Reset();
 
 	Super::EndPlay(EndPlayReason);
 }
 
 void UIMGDamageLogDebuggerComponent::TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
-	const double TimeSinceDamage = GetWorld()->GetTimeSeconds() - LastDamageEntryTime;
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const double TimeSinceDamage = World->GetTimeSeconds() - LastDamageEntryTime;
 	if ((TimeSinceDamage >= SecondsBetweenDamageBeforeLogging) && (DamageLog.Num() > 0))
 	{
 		TArray<FFrameDamageEntry> Entries;
 		DamageLog.GenerateValueArray(/*out*/ Entries);
 		DamageLog.Reset();
+		SetComponentTickEnabled(false);
 
 		Entries.Sort([](const FFrameDamageEntry& A, const FFrameDamageEntry& B) { return A.TimeOfFirstHit < B.TimeOfFirstHit; });
 
@@ -72,7 +83,7 @@ void UIMGDamageLogDebuggerComponent::TickComponent(float DeltaTime, enum ELevelT
 		if (TotalInterval > 0.0)
 		{
 			UE_LOG(LogIMG, Warning, TEXT("Interval ranged from %.1f ms to %.1f ms (avg %.1f ms)"),
-				MinInterval * 1000.0, MaxInterval * 1000.0, (MaxInterval + MinInterval) / 2.0 * 1000.0);
+				MinInterval * 1000.0, MaxInterval * 1000.0, TotalInterval / (NumFrames - 1) * 1000.0);
 			UE_LOG(LogIMG, Warning, TEXT("DPS %.2f"), TotalDamage / TotalInterval);
 		}
 		UE_LOG(LogIMG, Warning, TEXT("\n"));
@@ -81,8 +92,9 @@ void UIMGDamageLogDebuggerComponent::TickComponent(float DeltaTime, enum ELevelT
 
 void UIMGDamageLogDebuggerComponent::OnDamageMessage(FGameplayTag Channel, const FIMGVerbMessage& Payload)
 {
-	if (Payload.Target == GetOwner())
+	if (Payload.Target == GetOwner() && GetWorld())
 	{
+		SetComponentTickEnabled(true);
 		FFrameDamageEntry& LogEntry = DamageLog.FindOrAdd(GFrameCounter);
 		
 		if (LogEntry.TimeOfFirstHit == 0.0)
