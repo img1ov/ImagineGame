@@ -1,23 +1,318 @@
 #include "Character/Ragdoll/IMGRagdollComponent_PhysicsControl.h"
 
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/CollisionProfile.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 #include "PhysicsControlAsset.h"
 #include "PhysicsControlComponent.h"
+#include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "Chaos/Collision/CollisionConstraintFlags.h"
+#include "Chaos/Collision/SpatialAccelerationBroadPhase.h"
+#include "PBDRigidsSolver.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+#include "Templates/UnrealTemplate.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGRagdollComponent_PhysicsControl)
 
 namespace IMGRagdollPhysicsControl
 {
+	const FName PhysicalAnimationProfile = TEXT("PhysicalAnimation");
+	const FName RagdollProfile = TEXT("Ragdoll");
+
 	bool IsControlComponentEmpty(const UPhysicsControlComponent& Control)
 	{
 		return Control.GetAllControlNames().IsEmpty() && Control.GetAllBodyModifierNames().IsEmpty();
 	}
+
+	bool SetLegCollisionEnabled(USkeletalMeshComponent& Mesh, FName LeftBone,
+		const TArray<FName>& RightBones, bool bEnable)
+	{
+		const auto ResolveHandle = [&Mesh](FName Bone) -> FPhysicsActorHandle
+		{
+			const FBodyInstance* Body = Mesh.GetBodyInstance(Bone);
+			const FPhysicsActorHandle Handle = Body ? Body->GetPhysicsActor() : nullptr;
+			return Handle && Handle->GetParticle_LowLevel() && Handle->GetParticle_LowLevel()->CastToRigidParticle()
+				? Handle : nullptr;
+		};
+		const FPhysicsActorHandle LeftHandle = ResolveHandle(LeftBone);
+		Chaos::FPhysicsSolver* Solver = LeftHandle ? LeftHandle->GetSolver<Chaos::FPhysicsSolver>() : nullptr;
+		if (!Solver)
+		{
+			return false;
+		}
+		TArray<FPhysicsActorHandle> RightHandles;
+		RightHandles.Reserve(RightBones.Num());
+		for (const FName Bone : RightBones)
+		{
+			const FPhysicsActorHandle Handle = ResolveHandle(Bone);
+			if (!Handle || Handle->GetSolver<Chaos::FPhysicsSolver>() != Solver)
+			{
+				return false;
+			}
+			if (Handle != LeftHandle)
+			{
+				RightHandles.Add(Handle);
+			}
+		}
+		// Balance per-pair ignore counts; the actor-wide removal API would erase other owners' filters.
+		Solver->EnqueueCommandImmediate([LeftHandle, RightHandles = MoveTemp(RightHandles), bEnable]()
+		{
+			Chaos::FGeometryParticleHandle* Left = LeftHandle->GetHandle_LowLevel();
+			Chaos::FPhysicsSolver* PhysicsSolver = LeftHandle->GetSolver<Chaos::FPhysicsSolver>();
+			if (!Left || !PhysicsSolver)
+			{
+				return;
+			}
+			auto& IgnoreManager = PhysicsSolver->GetEvolution()->GetBroadPhase().GetIgnoreCollisionManager();
+			for (const FPhysicsActorHandle Handle : RightHandles)
+			{
+				if (Chaos::FGeometryParticleHandle* Right = Handle->GetHandle_LowLevel())
+				{
+					if (bEnable)
+					{
+						IgnoreManager.RemoveIgnoreCollisions(Left, Right);
+					}
+					else
+					{
+						IgnoreManager.AddIgnoreCollisions(Left, Right);
+					}
+				}
+			}
+		});
+		return true;
+	}
+
 }
 
 UPhysicsControlComponent* UIMGRagdollComponent_PhysicsControl::GetPhysicsControlComponent() const
 {
 	return RuntimeControlComponent;
+}
+
+bool UIMGRagdollComponent_PhysicsControl::WantsDefaultBodySimulation() const
+{
+	return ControlAsset && !DefaultProfile.IsNone();
+}
+
+bool UIMGRagdollComponent_PhysicsControl::StartDefaultBodySimulation(USkeletalMeshComponent& Mesh)
+{
+	const ACharacter* OwnerCharacter = Cast<ACharacter>(GetOwner());
+	FCollisionResponseTemplate CollisionTemplate;
+	if (!OwnerCharacter
+		|| !UCollisionProfile::Get()->GetProfileTemplate(BodyCollisionProfile, CollisionTemplate)
+		|| !CollisionEnabledHasPhysics(CollisionTemplate.CollisionEnabled)
+		|| !ControlAsset || !ControlAsset->Profiles.Contains(DefaultProfile))
+	{
+		return false;
+	}
+
+	TGuardValue<bool> ChangingProfile(bChangingDefaultProfile, true);
+	DefaultBodyIdentity.Record(0, Mesh);
+	SavedDefaultMeshState.Capture(Mesh, *OwnerCharacter);
+	bDefaultProfileApplied = true;
+	// Animation targets must stay relative to the capsule, not chase a simulated pelvis moving the mesh.
+	Mesh.PhysicsTransformUpdateMode = EPhysicsTransformUpdateMode::ComponentTransformIsKinematic;
+	if (Mesh.IsNetMode(NM_DedicatedServer) && !Mesh.bEnablePhysicsOnDedicatedServer)
+	{
+		if (!bEnableDedicatedServerPhysics)
+		{
+			return false;
+		}
+		Mesh.bEnablePhysicsOnDedicatedServer = true;
+		Mesh.RecreatePhysicsState();
+	}
+	Mesh.SetCollisionProfileName(BodyCollisionProfile, false);
+	Mesh.VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	Mesh.bEnableUpdateRateOptimizations = false;
+	Mesh.bNoSkeletonUpdate = false;
+	Mesh.SetComponentTickEnabled(true);
+	// Any recreation above belongs to this setup, before controls or pair filters exist.
+	bDefaultBodiesInvalidated = false;
+	DefaultBodyIdentity.Record(0, Mesh);
+	DefaultControlAsset = ControlAsset;
+	AppliedDefaultProfile = DefaultProfile;
+	AppliedConstraintProfile = PhysicalAnimationConstraintProfile;
+	Mesh.UpdateKinematicBonesToAnim(Mesh.GetComponentSpaceTransforms(), ETeleportType::TeleportPhysics,
+		/*bNeedsSkinning=*/false, EAllowKinematicDeferral::DisallowDeferral);
+
+	if (DefaultProfile == IMGRagdollPhysicsControl::PhysicalAnimationProfile && !ApplyPhysicalAnimationMesh(Mesh))
+	{
+		return false;
+	}
+	if (!CreateControls(Mesh, DefaultProfile))
+	{
+		return false;
+	}
+	UpdateBodySimulation(0.f);
+	FSavedMeshBodyState::RefreshPhysicsBlending(Mesh);
+	return !bDefaultBodiesInvalidated && HasValidControls();
+}
+
+void UIMGRagdollComponent_PhysicsControl::UpdateDefaultBodySimulation(float DeltaTime)
+{
+	const ACharacter* OwnerCharacter = Cast<ACharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = OwnerCharacter ? OwnerCharacter->GetMesh() : nullptr;
+	if (!IsValid(Mesh) || !Mesh->IsRegistered() || Mesh->IsBeingDestroyed()
+		|| !Mesh->GetSkeletalMeshAsset() || !Mesh->GetPhysicsAsset()
+		|| Mesh->GetPhysicsAsset()->FindBodyIndex(PelvisBone) == INDEX_NONE)
+	{
+		StopDefaultBodySimulation();
+		return;
+	}
+
+	const bool bSameSetup = DefaultBodyIdentity.Matches(0, *Mesh)
+		&& DefaultControlAsset.Get() == ControlAsset.Get()
+		&& AppliedDefaultProfile == DefaultProfile
+		&& AppliedConstraintProfile == PhysicalAnimationConstraintProfile;
+	if (bSameSetup && !bDefaultBodiesInvalidated)
+	{
+		if (bDefaultSetupFailed)
+		{
+			return;
+		}
+		if (bDefaultProfileApplied && HasValidControls())
+		{
+			UpdateBodySimulation(DeltaTime);
+			return;
+		}
+	}
+
+	StopDefaultBodySimulation();
+	Mesh->HandleExistingParallelEvaluationTask(true, true);
+	if (!ShouldRunDefaultBodySimulation())
+	{
+		return;
+	}
+	if (!StartDefaultBodySimulation(*Mesh))
+	{
+		StopDefaultBodySimulation();
+		DefaultBodyIdentity.Record(0, *Mesh);
+		DefaultControlAsset = ControlAsset;
+		AppliedDefaultProfile = DefaultProfile;
+		AppliedConstraintProfile = PhysicalAnimationConstraintProfile;
+		bDefaultSetupFailed = true;
+		SetBodyIssue(EIMGRagdollBodyIssue::PhysicsControlSetupFailed);
+	}
+}
+
+bool UIMGRagdollComponent_PhysicsControl::ApplyPhysicalAnimationMesh(USkeletalMeshComponent& Mesh)
+{
+	const UPhysicsAsset* PhysicsAsset = Mesh.GetPhysicsAsset();
+	// PhysicsControl can widen these limits while following animation, even without a profile override.
+	for (int32 Index = 0; Index < Mesh.Constraints.Num(); ++Index)
+	{
+		if (const FConstraintInstance* Constraint = Mesh.Constraints[Index])
+		{
+			SavedDefaultConstraintProfiles.Add(Index, Constraint->ProfileInstance);
+		}
+	}
+	if (!PhysicalAnimationConstraintProfile.IsNone())
+	{
+		Mesh.SetConstraintProfileForAll(PhysicalAnimationConstraintProfile, false);
+	}
+
+	// Validate the complete bone configuration before adding any pair filters.
+	for (const TArray<FName>* Bones : { &LeftLegBones, &RightLegBones })
+	{
+		for (const FName Bone : *Bones)
+		{
+			const FBodyInstance* Body = Bone.IsNone() ? nullptr : Mesh.GetBodyInstance(Bone);
+			if (!Body || !Body->IsValidBodyInstance())
+			{
+				return false;
+			}
+		}
+	}
+	for (const FName LeftBone : LeftLegBones)
+	{
+		if (DefaultLegCollisionPairs.Contains(LeftBone))
+		{
+			continue;
+		}
+		TArray<FName> RightBones;
+		const int32 LeftIndex = PhysicsAsset->FindBodyIndex(LeftBone);
+		for (const FName RightBone : RightLegBones)
+		{
+			const int32 RightIndex = PhysicsAsset->FindBodyIndex(RightBone);
+			if (LeftIndex != INDEX_NONE && RightIndex != INDEX_NONE
+				&& LeftIndex != RightIndex && PhysicsAsset->IsCollisionEnabled(LeftIndex, RightIndex))
+			{
+				RightBones.AddUnique(RightBone);
+			}
+		}
+		if (!RightBones.IsEmpty())
+		{
+			if (!IMGRagdollPhysicsControl::SetLegCollisionEnabled(Mesh, LeftBone, RightBones, false))
+			{
+				return false;
+			}
+			DefaultLegCollisionPairs.Add(LeftBone, MoveTemp(RightBones));
+		}
+	}
+	return true;
+}
+
+void UIMGRagdollComponent_PhysicsControl::RestoreDefaultMesh(USkeletalMeshComponent& Mesh, bool bRestoreBodies)
+{
+	if (bRestoreBodies)
+	{
+		for (const auto& Pair : DefaultLegCollisionPairs)
+		{
+			IMGRagdollPhysicsControl::SetLegCollisionEnabled(Mesh, Pair.Key, Pair.Value, true);
+		}
+		for (const auto& Pair : SavedDefaultConstraintProfiles)
+		{
+			if (Mesh.Constraints.IsValidIndex(Pair.Key) && Mesh.Constraints[Pair.Key])
+			{
+				Mesh.Constraints[Pair.Key]->CopyProfilePropertiesFrom(Pair.Value);
+			}
+		}
+	}
+	SavedDefaultMeshState.Restore(Mesh, Cast<ACharacter>(GetOwner()), BodyCollisionProfile, bRestoreBodies);
+}
+
+void UIMGRagdollComponent_PhysicsControl::StopDefaultBodySimulation(bool bRestoreBodies)
+{
+	if (bChangingDefaultProfile)
+	{
+		bDefaultBodiesInvalidated |= !bRestoreBodies;
+		return;
+	}
+	TGuardValue<bool> ChangingProfile(bChangingDefaultProfile, true);
+	if (bDefaultProfileApplied)
+	{
+		USkeletalMeshComponent* Mesh = DefaultBodyIdentity.Mesh.Get();
+		bool bRestoreCurrentBodies = bRestoreBodies && !bDefaultBodiesInvalidated
+			&& IsValid(Mesh) && !Mesh->IsBeingDestroyed() && DefaultBodyIdentity.Matches(0, *Mesh);
+		if (bRestoreCurrentBodies && GetRagdollPhase() == EIMGRagdollPhase::Simulating
+			&& Mesh->IsSimulatingPhysics(PelvisBone))
+		{
+			Mesh->HandleExistingParallelEvaluationTask(true, true);
+			bRestoreCurrentBodies = !bDefaultBodiesInvalidated && IsValid(Mesh)
+				&& !Mesh->IsBeingDestroyed() && DefaultBodyIdentity.Matches(0, *Mesh);
+			if (bRestoreCurrentBodies && IsActive() && GetRagdollPhase() == EIMGRagdollPhase::Simulating)
+			{
+				CaptureRestartPose(Mesh);
+			}
+		}
+		bDefaultProfileApplied = false;
+		ClearControls();
+		if (IsValid(Mesh) && !Mesh->IsBeingDestroyed())
+		{
+			RestoreDefaultMesh(*Mesh, bRestoreCurrentBodies);
+		}
+	}
+	DefaultBodyIdentity.Reset();
+	SavedDefaultMeshState.Reset();
+	SavedDefaultConstraintProfiles.Reset();
+	DefaultLegCollisionPairs.Reset();
+	DefaultControlAsset.Reset();
+	AppliedDefaultProfile = NAME_None;
+	AppliedConstraintProfile = NAME_None;
+	bDefaultSetupFailed = false;
+	bDefaultBodiesInvalidated = false;
 }
 
 bool UIMGRagdollComponent_PhysicsControl::HasExplicitControlComponent() const
@@ -38,7 +333,7 @@ bool UIMGRagdollComponent_PhysicsControl::CanExecuteBody(USkeletalMeshComponent&
 		return false;
 	}
 
-	if (bOwnsControlSetup && IsBodySimulationValid())
+	if (bOwnsControlSetup && HasValidControls())
 	{
 		return true;
 	}
@@ -191,7 +486,7 @@ bool UIMGRagdollComponent_PhysicsControl::ValidateCreatedControls() const
 	return DisabledControlSet.IsNone() || !RuntimeControlComponent->GetControlNamesInSet(DisabledControlSet).IsEmpty();
 }
 
-bool UIMGRagdollComponent_PhysicsControl::StartBodySimulation(USkeletalMeshComponent& Mesh)
+bool UIMGRagdollComponent_PhysicsControl::CreateControls(USkeletalMeshComponent& Mesh, FName Profile)
 {
 	if (!ControlAsset || !ResolveControlComponent())
 	{
@@ -217,12 +512,26 @@ bool UIMGRagdollComponent_PhysicsControl::StartBodySimulation(USkeletalMeshCompo
 	OwnedModifiers = Control.GetAllBodyModifierNames();
 	if (!bCreated
 		|| !ValidateCreatedControls()
-		|| (!RagdollProfile.IsNone() && !Control.InvokeControlProfile(RagdollProfile)))
+		|| (!Profile.IsNone() && !Control.InvokeControlProfile(Profile)))
 	{
 		ClearControls();
 		SetBodyIssue(EIMGRagdollBodyIssue::PhysicsControlSetupFailed);
 		return false;
 	}
+	return true;
+}
+
+bool UIMGRagdollComponent_PhysicsControl::StartBodySimulation(USkeletalMeshComponent& Mesh)
+{
+	if (!CreateControls(Mesh, RagdollProfile))
+	{
+		return false;
+	}
+	if (RagdollProfile == IMGRagdollPhysicsControl::RagdollProfile)
+	{
+		Mesh.SetConstraintProfileForAll(NAME_None, true);
+	}
+	UPhysicsControlComponent& Control = *RuntimeControlComponent;
 
 	if (!DisabledControlSet.IsNone())
 	{
@@ -238,6 +547,8 @@ bool UIMGRagdollComponent_PhysicsControl::StartBodySimulation(USkeletalMeshCompo
 
 	Control.UpdateTargetCaches(0.f);
 	Control.UpdateControls(0.f);
+	// Body modifiers bypass the mesh simulation API, which normally refreshes this pose-dependent frame.
+	Mesh.SetRootBodyIndex(Mesh.RootBodyData.BodyIndex);
 	// The component API also updates the mesh's EndPhysics tick registration after per-body modifier writes.
 	Mesh.SetAllBodiesPhysicsBlendWeight(1.f);
 	return Mesh.IsSimulatingPhysics(PelvisBone);
@@ -245,8 +556,13 @@ bool UIMGRagdollComponent_PhysicsControl::StartBodySimulation(USkeletalMeshCompo
 
 bool UIMGRagdollComponent_PhysicsControl::IsBodySimulationValid() const
 {
-	if (!Super::IsBodySimulationValid()
-		|| !bOwnsControlSetup
+	return Super::IsBodySimulationValid() && HasValidControls();
+}
+
+bool UIMGRagdollComponent_PhysicsControl::HasValidControls() const
+{
+	if (!bOwnsControlSetup
+		|| ActiveControlAsset.Get() != ControlAsset.Get()
 		|| !IsValid(RuntimeControlComponent)
 		|| !RuntimeControlComponent->IsRegistered()
 		|| RuntimeControlComponent->IsBeingDestroyed())
@@ -330,6 +646,7 @@ void UIMGRagdollComponent_PhysicsControl::ClearControls()
 
 void UIMGRagdollComponent_PhysicsControl::ReleaseBodyResources()
 {
+	StopDefaultBodySimulation();
 	ClearControls();
 	if (bCreatedControlComponent
 		&& IsValid(RuntimeControlComponent)

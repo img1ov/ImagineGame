@@ -60,6 +60,7 @@ void UIMGRagdollComponent::RegisterComponentTickFunctions(bool bRegister)
 
 void UIMGRagdollComponent::SetExecutionTickEnabled(bool bEnabled)
 {
+	bEnabled |= ShouldRunDefaultBodySimulation();
 	SetComponentTickEnabled(bEnabled);
 	BodyPrePhysicsTick.SetTickFunctionEnable(bEnabled);
 }
@@ -601,6 +602,10 @@ void UIMGRagdollComponent::HandleMovementUpdated()
 
 	ActiveState = Movement->GetRagdollMovementState();
 	TransitionTracker.ObserveSession(ActiveState.Session);
+	if (!ShouldRunDefaultBodySimulation())
+	{
+		StopDefaultBodySimulation();
+	}
 
 	if (ActiveState.bExternalTransition || OwnedSession != ActiveState.Session)
 	{
@@ -686,10 +691,14 @@ void UIMGRagdollComponent::ReconcileState()
 		{
 			BodySessionState.HandedOffSession = 0;
 		}
-		RestartPose.Reset();
-		if (ActiveState.Phase == EIMGRagdollPhase::Simulating)
+		const USkeletalMeshComponent* Mesh = Character->GetMesh();
+		if (!Mesh || !RestartPose.Matches(ActiveState.Session, *Mesh))
 		{
-			CaptureRestartPose();
+			RestartPose.Reset();
+			if (ActiveState.Phase == EIMGRagdollPhase::Simulating)
+			{
+				CaptureRestartPose();
+			}
 		}
 		EndLocalSession(EIMGRagdollEndReason::Interrupted);
 		if (bTearingDown || !Movement.IsValid() || !IsRegistered() || !IsActive())
@@ -941,6 +950,10 @@ void UIMGRagdollComponent::TickPrePhysics(float DeltaTime)
 	{
 		return;
 	}
+	if (!ShouldRunDefaultBodySimulation())
+	{
+		StopDefaultBodySimulation();
+	}
 
 	ReconcileState();
 	if (BodySessionState.bRecovering && HasCurrentBody())
@@ -956,6 +969,10 @@ void UIMGRagdollComponent::TickPrePhysics(float DeltaTime)
 		{
 			UpdateBodySimulation(DeltaTime);
 		}
+	}
+	else if (ShouldRunDefaultBodySimulation())
+	{
+		UpdateDefaultBodySimulation(DeltaTime);
 	}
 }
 
@@ -976,6 +993,10 @@ void UIMGRagdollComponent::TickPostPhysics()
 	else if (IsRagdollAvailable())
 	{
 		SampleTarget();
+	}
+	if (ShouldRunDefaultBodySimulation())
+	{
+		Movement->FinalizeAutonomousMeshSmoothing();
 	}
 }
 

@@ -22,6 +22,7 @@
 - 网络变更分别追踪权威端、自主代理和模拟代理，检查预测及服务端重检、复制乱序、引用晚到和开始/结束次序。
 - 对照 [coding-standards.md](coding-standards.md) 核对 UHT 签名、反射缓存安全、热路径分配、数值守卫与异常退出语义。
 - 结论注明实际检查范围和待验证项。区分差异格式检查、静态审查、编译与运行验证。
+- 动画/物理的一帧异常先检查生产者与消费者的坐标空间、帧号和完成阶段；主 Mesh 正确不代表可见 Part 正确。按[动画时序诊断](animation.md#物理混合offsetrootbone-与外观姿势时序)分层取证，再调整增益；收尾移除当次临时脚本与回调，复用工具保留在正式工具目录。
 
 ## 主题导航
 
@@ -40,7 +41,7 @@
 | 第三人称镜头、视点、构图、阻尼 | [镜头](camera.md) | `Camera/IMGCameraMode_ThirdPerson`、`IMGCameraComponent` |
 | 防穿墙、求解、近裁面 | [镜头碰撞](camera-collision.md) | `Camera/IMGCameraCollision`、`IMGCameraComponent` |
 | Shake、跑动/射击镜头反馈 | [镜头反馈](camera-shake.md) | `Camera/IMGCamera*Shake*`、`IMGHeroLocomotionComponent_Camera` |
-| Montage 曲线、FootPlacement、ControlRig | [动画](animation.md) | `Animation`、`Source/ImagineEditor/*/AnimationModifiers` |
+| Montage 曲线、FootPlacement、ControlRig、OffsetRootBone/PhysicsControl/CopyPose 一帧错位 | [动画](animation.md) | `Animation`、`Cosmetics/IMGPawnComponent_CharacterParts`、`Source/ImagineEditor/*/AnimationModifiers` |
 | 背包、快捷栏、装备授予、动态装配 | [装备](equipment.md) | `Inventory`、`Equipment`、`Character/Cosmetics` |
 | Part Tag、挂枪、Retarget 和双手握持 | [装备表现](equipment-presentation.md) | `Equipment/IMGEquipmentInstance`、`Weapons/IMGWeaponInstance` |
 | 开火、换弹、命中、伤害、拾取 | [武器](weapons.md) | `Weapons`、`AbilitySystem/Executions`、`ShooterCoreRuntime` |

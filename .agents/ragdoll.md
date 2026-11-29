@@ -34,9 +34,9 @@
 - 自由倒地时身体负责接触，胶囊为 NoCollision 的逻辑根。目标为 Pelvis + GravityUp * 入场高度偏移；不逐帧按站立半高/地面探测把胶囊抬起。通路校验用身体锚点路线，恢复时再作完整胶囊查询。自由阶段保留胶囊现有旋转，不把每帧身体 FacingYaw 强设给胶囊；FacingYaw 用于恢复候选。
 - 入场将姿态规范到 Stand，保护显示 Mesh 世界变换及平滑偏移；姿态回调不得给已脱离角色根的 Mesh 写相对坐标。模拟端模式接合先保护附着 Mesh，身体接管在模式更新后同步协调，避免先被正常动画/朝向写入一帧。
 - InitialVelocity 由角色速度 + 一次移动基底贡献 + AdditionalVelocity 构成；自主端在原基底清除前捕获本地预测发射速度。新鲜入口保留本机显示位置，不直接对齐迟到参照；迟到消费者等待当前有效参照，以参照位置/速度初始化，不重放旧冲量。MaxInitialVelocityAge 默认 0.5 秒。
-- 真实已模拟/重启身体保留逐体物理变换、线速度残差及有界角速度；不把运动学身体的缓存角速度当作可信动量。回到运动学时清残留速度。同会话资源重建保留高度偏移；不同会话/资源身份拒绝旧缓存。动画各骨骼的入场线/角速度继承尚未实现。
+- 真实已模拟/重启身体保留逐体物理变换、线速度残差及有界角速度；不把运动学身体的缓存角速度当作可信动量。回到运动学时清残留速度。同会话资源重建保留高度偏移；不同会话/资源身份拒绝旧缓存。动画各骨骼的入场线/角速度继承尚未实现。 默认 PhysicalAnimation 转入 Ragdoll 时，在停控件/恢复默认阶段快照前保存当前显示姿势及真实物理动量，复用 RestartPose；缓存必须匹配目标 Session、Mesh、SkelMesh 和 PA。显示姿势包括拥有者视觉补偿，速度仍来自物理刚体；不得把运动学缓存速度作为真实动量，也不重复添加基底速度或发射增量。
 - 远端自主玩家的服务端入口在 Walking/NavWalking/Falling 时先发布批准，继续处理在途普通 Move，收到首个同会话有效 Ready 输入才切 Custom；EntryInputTimeout 默认 2 秒。不是 LocalPredicted GA 激活，也不承诺零延迟准入。
-- 自主端仅过滤当前批准会话中、对应历史 Move 尚未进入 Ragdoll 的旧普通模式纠偏；仍通过原生 GoodMove ACK 清历史。当前会话真实纠偏保留，接受且推进 ACK 的纠偏在重放结束输出一次净位移；历史 SavedMove 不改。
+- ClientHandleMoveResponse在本地已进入批准的Simulating/Custom身体模式时，按纠偏时间戳找到SavedMove：若历史记录尚未属于当前Simulating会话，而服务器模式仍为Walking/NavWalking/Falling，则只走原生GoodMove ACK，不接受旧位置/速度/模式。该判断也覆盖批准前打包、没有当前RagdollState的迟到响应；新权威结束状态仍先经过ReceiveRagdollMovementState，不被误作旧入场纠偏。已离开Simulating后拒绝旧Ragdoll模式的纠偏；已有批准落位/移交时，响应还须属于当前会话且已反映该落位，不能让跨旧会话或落位前的响应抢回组件。新的权威状态先经版本/Session接收再判过滤，当前会话真实纠偏保持原生处理；日志PreEntryDiscarded、ResponseRagdollSession和PlacementReflected用于核对跳过的具体边界。身体修正在重放后输出一次净位移；历史SavedMove不改。
 - 拥有者累计 OwnerCorrectionRemaining，小误差按时间/限速整体平移身体，大误差整体重定位；上传物理 pelvis 加尚未消费的剩余纠偏，已施加位移不再叠加第二次。超距/通路拒绝首次约束回最后认可偏移并重置线速度；普通有效 ACK 不反拉身体到旧绝对位置。
 - 观察端以 Reference.PelvisLocation + Reference.Velocity * 有界服务端时钟年龄为身体目标，用同一个 pelvis 点的物理线速度作反馈，分水平/竖直限制速度与加速度，并限制反向牵引。超大误差有整体重定位兜底；这不是完整深穿透脱困或接触安全证明。
 - Detached Mesh 不消费普通胶囊相对平滑；身体自己收敛旋转与物理，不用包朝向硬改身体。恢复重新附着后，仅清本会话 Mesh 平滑残差，不清 SavedMove/ACK/RootMotion 历史。蓝图可覆写的采样/选片调用之后必须重检组件、Avatar 和会话。
@@ -62,7 +62,7 @@
 
 - PreSelectRecoveryAnimation / SelectRecoveryAnimation 是 Ragdoll 自己的蓝图适配入口，不启动 Traversal；默认从 Body.RecoveryAnimations 选第一个匹配正反面且兼容骨架的 Montage。每项允许范围约束 StartTime/PlayRate，并持有可信 BodyLocalOffset；客户端不能上传任意落位或匹配偏移。
 - 批准前核对 Montage 骨架、Slot、有限且非循环的 Section 路径、正倍率/RateScale、AutoBlendOut；当前拒绝 MotionWarping 窗口，没有恢复专属 Warp 目标/重放合同。MM 输出 Sequence 后须由后续适配明确映射到 Montage 时间，不能直接当作相同秒数。
-- QueryRecovery/BeginRecoveryAt 共用 CMC.BuildRagdollPlacement 的原值和量化后核对：完整站立胶囊重叠、可走支撑/边缘、范围/重力/平面约束、身体匹配点两段 LOS 及必要扫掠。FloorClearance 仅用于恢复，FloorTraceChannel/FollowTraceRadius/FollowTraceDistance 已从 Ragdoll Settings 删除；静态入场净空不证明整段动画手脚空间。
+- QueryRecovery/BeginRecoveryAt 共用 CMC.BuildRagdollPlacement 的原值和量化后核对：完整站立胶囊重叠、可走支撑/边缘、范围/重力/平面约束、身体匹配点两段 LOS 及必要扫掠。FloorClearance 仅用于恢复，FloorTraceChannel/FollowTraceRadius/FollowTraceDistance 已从 Ragdoll Settings 删除；静态入场净空不证明整段动画手脚空间。 地面落位阶段由 FIMGCustomMovementMode_Ragdoll.ResolveWalkableFloorPosition 在自身职责内读取胶囊/重力/设置，接口只传旋转、查询过滤和输出，不再传十余个同源参数；搜索策略和几何判定保持原合同。
 - 权威先发布 Recovering 并让身体冻结当前 Pose，再移动/旋转恢复胶囊、恢复碰撞及 Walking。CMC 保持普通输入/跳跃/姿态/Controller 朝向约束，允许正常 RootMotion；胶囊与自由身体不能同时驱动位置。
 - FIMGRagdollRecoveryRepState 是表现批准，关联 Session/ActivationKey/ImpactRevision/Attempt、Selection、PlaybackServerTime、MontagePlayInstanceId、批准/跳过/结束；保留原生 FRepLayout 追踪资产引用晚到，不新增逐帧进度 RPC。CMC 仍唯一决定移动阶段。
 - PrepareRecoveryPresentation 从冻结身体取 FPoseSnapshot，安装到 AnimInstance 的具名 RagdollRecovery 快照；释放物理保持、恢复规范附着后，对根骨作世界 Pose 反变换补偿。GetRecoveryPoseWeight 用本机实际准备时刻混出（默认 0.2 秒），不因网络迟到跳过全部过渡。下一会话先到时传递原始 Tick 设置、清旧 Pose，避免把恢复期强制 Tick 保存成原值。
@@ -72,13 +72,27 @@
 
 ## 身体资源与 PhysicsControl
 
+- `UIMGRagdollComponent_PhysicsControl.DefaultProfile` 默认`PhysicalAnimation`，只在组件启用、移动设施有效且没有活动Ragdoll/恢复身体或未释放外部过渡Pose时运行；None跳过默认控件创建、Mesh改动及默认阶段Tick需求。进入Ragdoll前恢复默认阶段状态，退出会话后重新应用默认；停用、注销和EndPlay清理，不在AutoActivate=false/Deactivate时运行默认Profile。默认表现仍受原有专服身体消费门控约束。
+- CMC进入/离开`MOVE_None`及从停用恢复时，通过`OnRagdollMovementUpdated`通知默认身体调度；初始移动模式尚未就绪时协调器可以关闭Tick，进入Walking后必须再次唤醒。移动预测重放仍沿原有`bClientUpdating`门控，普通Walking/Falling切换不额外广播。 默认身体的判定同时覆盖“已批准Simulating但CMC尚未进入Custom”的准入等待窗：这时维持普通PhysicalAnimation，真正切入Ragdoll模式后才保存姿势/动量并退出默认阶段。不能在批准包到达时过早冻结身体，再用旧姿势启动；基类与后端共享ShouldRunDefaultBodySimulation判定。
+- GASP本机参考`GameAnimationSample/Content/Blueprints/SandboxCharacter_Mover_Ragdoll`：BeginPlay链创建`CreateControlsAndBodyModifiersFromPhysicsControlAsset`后更新/应用默认Profile；`SetPhysicsProfile`通过`InvokeControlProfile`消费PCA预设，PhysicalAnimation禁用左右腿组间碰撞并请求`Free`关节Profile，Ragdoll恢复腿间碰撞和默认关节Profile。已沿SkeletalMesh组件模板核实实际使用`SKM_UEFN_Mannequin → PA_UEFN_Mannequin`及`PCA_SandboxCharacter`；当前磁盘PA只有`NoLimit/Expanded`，没有`Free`，且调用`bDefaultIfNotFound=false`，所以请求Free不改变约束，不能按名字将其映射为NoLimit。该参考使用Mover，不能把其移动生命周期直接套入本项目CMC。
+- 默认Profile名为`PhysicalAnimation`时按用户提供的蓝图参考处理Mesh：左右腿默认各`thigh/calf/foot`三骨，仅对左右两组之间加碰撞忽略，不关闭对环境的形状碰撞；只记录PA本来允许碰撞的组合，清理时成对释放本方忽略请求。关节Profile由`PhysicalAnimationConstraintProfile`配置，默认None保留PA原有约束；显式配置才覆盖。默认阶段始终保存运行时关节属性，因为PhysicsControl跟随动画时也可能WidenLimits；清理后恢复原属性。切入名为`Ragdoll`的PCA Profile时将运行时关节重置到PA默认。所有操作均针对Mesh实例，不修改PA/PCA资产。
+- 当前磁盘`PCA_SandboxCharacter`与本项目PhysicalAnimation预设的WorldSpace 3/3、ParentSpace角强度15/阻尼比3、Feet 10/10一致；参考蓝图`Ragdoll_UpdatePhysicsStrengthsFromCurves`的PhysicalAnimation执行口未连接，曲线倍率更新仅接Ragdoll分支。不能将其描述为普通移动时必须额外运行的强度曲线处理。
+- 默认与Ragdoll复用同一套PhysicsControl创建、具名所有权验证和清理；通过现有PrePhysics tick在移动、Mesh动画之后更新，关闭后端组件独立Tick。默认阶段复用Mesh逐体/碰撞/Tick快照，另外保存被替换的运行时关节属性和实际添加的腿间忽略组合；物理重建/资产更换不向新刚体恢复旧配置。失败按Mesh/资产/Profile身份记忆，不逐帧重建；Parts变化、物理创建或组件重新启用可重试。新增反射属性需正常重编译并重启编辑器，不能仅凭旧进程CDO判断代码默认值。 默认阶段在更改 Mesh 前核对碰撞 Profile 支持物理且编译后的 PCA 包含目标预设；失败不先破坏现场。
+- 默认身体阶段将`Mesh.PhysicsTransformUpdateMode`设为`ComponentTransformIsKinematic`，组件整体仍由胶囊/CMC带动，逐骨骼由PhysicsControl模拟。否则模拟骨盆会经`USkeletalMeshComponent::EndPhysicsTickComponent → SyncComponentToRBPhysics`反写Mesh位置，使世界空间控制目标跟着偏移。该模式与GASP上述蓝图的SkeletalMesh组件模板一致；本项目`B_Hero_Mannequin`原值为`SimulationUpatesComponentTransform`。共享Mesh快照保存/恢复该字段，进入Ragdoll前先释放默认身体并恢复原值，不将默认阶段模式带入自由倒地。
+- 默认身体 PostPhysics 在身体混合/采样后接回 CMC 的拥有者视觉平滑；原有 `IsAnySimulatingPhysics()` 门槛会在 PhysicalAnimation 开启后意外关闭该平滑。补偿仅在物理完成后改表现变换，下一帧移动前撤销；Part 必须再等待本协调器，不能将平滑位移注入 PhysicsControl 世界目标。完整门槛与验证边界见[普通移动](locomotion.md#自主代理表现与排查)。
+- UE本地版本的`UPhysicsControlBPLibrary::DisableCollisionBetweenBodyArrays/EnableCollisionBetweenBodyArrays`为private C++成员，虽然暴露BlueprintCallable，也不能直接从项目C++调用。项目在PhysicsControl实现内部使用相同的Chaos逐对AddIgnoreCollisions/RemoveIgnoreCollisions语义，先验证刚体及同solver，再批量排入物理线程；`FIgnoreCollisionManager`逐对请求有计数，必须成对增减，不用会清除整个actor忽略表的粗粒度移除API。ImagineGame的`Chaos`依赖只用于私有实现。
+
 - 一名角色只绑定一个已注册/活动协调器；GetMesh/骨架/PA/pelvis 刚体和配置均须就绪。监听 Parts 变化及 PhysicsCreated，创建失败按 Session/Mesh/SkelMesh/PA 记录并先释放再通知，避免每帧重建；修好配置后可 RetryBodyExecution(Session)。资源等待和真实失败分别报告。
 - PhysicsControl 只用现有派生实现，硬引用 ControlAsset；创建成功并验证集合/具名资源后才应用 Profile、模拟 BodyModifier 和混合权重。借用组件须显式或唯一空闲，不清空他人资源；只销毁本方记录的 controls/modifiers，恢复借用的 PCA/Tick，自建空闲 transient 实例在停用/注销/EndPlay 释放。
-- Body PrePhysics 在移动/动画后更新控制，关闭后端组件的重复 Tick；PostPhysics 依赖该 PrePhysics 及 Mesh。需要时启用专服物理并重建，释放恢复原状态。恢复冻结先停控件及模拟、保留已显示姿势；组件不自行决定何时起身。
+- Body PrePhysics 在移动/动画后更新控制，关闭后端组件的重复 Tick；PostPhysics 依赖该 PrePhysics 及 Mesh。需要时启用专服物理并重建，释放恢复原状态。恢复冻结先停控件及模拟、保留已显示姿势；组件不自行决定何时起身。 直接写 BodyInstance 的模拟/混合属性后，创建与还原均经 FSavedMeshBodyState.RefreshPhysicsBlending 刷新 EndPhysics/cloth 登记，保留每体权重和 bBlendPhysics；常见人形使用内联权重数组，避免原先 TMap 分配；登记时保留“是否需要混合”的真实条件，全零权重不强行保留物理Tick，原本关闭的Mesh Tick在登记后最后还原，避免留下cloth Tick。引擎更新登记接口为 private，不直接越权调用。
+- PhysicsControl的BodyModifier直接调用`FBodyInstance::SetInstanceSimulatePhysics`，不会执行Mesh模拟API中的`SetRootBodyIndex`。Ragdoll入场在同步当前可见姿势、应用控件/逐体模拟之后，须刷新`RootBodyData.TransformToRoot`；其计算是当前Mesh相对当前根刚体的变换，`SyncComponentToRBPhysics`会据此反算组件世界变换。OffsetRoot已改过姿势时不能继续用物理创建时缓存的根刚体框架。该刷新只在Ragdoll入场执行，不逐帧重置身体姿势或速度。此处是静态核对后补齐的API合同，仍需正常构建后的入场回归，不作为Part时序A/B的验证结果。
 - 组件停用/注销/EndPlay 精确退订 CMC/ASC/Parts/PhysicsCreated、Tick 依赖及前置门控；只结束自己启动的 OwnedSession。外部重新附着是接管，不用旧附着覆盖它；HandOffRagdollBody(Session) 退休本机采样且不恢复身体，旧会话不抢回。MOVE_None 默认保留自由身体。
 
 ## 诊断入口
 
+- `Attempting to move a fully simulated skeletal mesh ... Please use the Teleport flag` 出自引擎 `Components/SkeletalMeshComponent.cpp::MoveComponentImpl` 的编辑器警告：检查根 BodyInstance 正在模拟、Teleport=None 且未带 MOVECOMP_SkipPhysicsMove，并没有检查 PhysicsTransformUpdateMode。相反，`SkeletalMeshComponentPhysics.cpp::IsSimulatingPhysics(NAME_None)` 在 ComponentTransformIsKinematic 下返回 false。因此默认 PhysicalAnimation 的“组件由CMC驱动、根刚体仍模拟”配置也可能命中，不能按文字断定组件已经由物理接管或全身都在模拟。
+- 本工程在现有 `IMGCharacter.h/.cpp` 定义 `UIMGCharacterMeshComponent`，由 `AIMGCharacter` 的 Mesh 默认子对象使用。其 MoveComponentImpl 仅在 ComponentTransformIsKinematic、根刚体正在模拟且 Teleport=None 时补 MOVECOMP_SkipPhysicsMove，移动组件目标参考系并保留模拟身体的世界姿势/速度；其余标志、扫掠和原生返回值继续转交父类。覆盖 CMC 普通/RootMotion 网络平滑等调用路径，不复制两套 CMC 插值，也不屏蔽警告或更改刚体模拟标志。显式传送和 SimulationUpatesComponentTransform 自由身体继续沿原生处理；后者若再报警仍须检查真实非法移动。新增原生子对象类型须正常构建并重启编辑器，不能拿旧 PIE 实例验证新类型。
+- 默认 PhysicalAnimation 的瞬转/倒地一帧错向，先按[动画时序诊断](animation.md#物理混合offsetrootbone-与外观姿势时序)区分胶囊、主Mesh目标、主身体和可见Part；检查生产/消费阶段后再调参。
 - IMG.Movement.NetDiagnostics 1 对照 RagdollAdmission、RagdollFirstMove 与 Correction 的 Move/Session/ACK；级别 2 增加 RagdollFollow 的物理目标、身体速度与胶囊速度。普通自主端 MeshOffset 的诊断仍见 [普通移动](locomotion.md)。
 - Log LogIMG Verbose 查看 Ragdoll Entry 的 Role/Session、PhysicsPoseError、Fresh/Reference、初始平移/速度及胶囊/Mesh/pelvis 朝向，另有 State/ExitRejected；Log LogIMGAbilitySystem Verbose 查看 RagdollGA 与 Montage 前置等待原因。数值异常须结合角色、时间、会话与真实表现核对，日志名称不证明因果。
 - IMG.Ragdoll.DebugDraw 为 0 关闭、1 跟随/失败目标、2 恢复候选/支撑/通路；DebugDuration 默认 2 秒仅影响显式查询。编译/静态检查不代替原地/移动入场、旋转、恢复和三端网络运行验收。
@@ -143,9 +157,22 @@
 - “最终只影响 pelvis”仅能用于描述移动层的消费接口：身体模拟实际影响全部关节、碰撞、角动量、稳定性、正反面和起身姿势；pelvis 是低维移动锚点，不足以重建完整身体。公共适配需覆盖可用性、开始/退出、施加事件、采样身体参照/运动、消费权威纠偏和恢复交接。当前 GetRagdollFollowTarget/SubmitRagdollFollowTarget 已有目标接点，完整身体执行已接合，但此位置接口仍不能代替全身体状态。
 - AddMovementInput 的类比在“来源提交→逐步保存→移动层消费”上成立；实际 AddMovementInput 是运动意图，上传 pelvis 是身体模拟结果作为移动输入。建议沿 GTA 分层适配现有 UE 合同：玩家 Autonomous 主导本机身体轨迹，服务端验证输入后重算胶囊跟随并发布批准身体参照，Simulated 消费胶囊与身体参照并运行本机表现收敛。服务端由同一采样复现的是胶囊运动，不是完整身体物理；无需先选定 PhysicsControl 才能实现通用移动层，也不能宣称单靠 pelvis 已支持全身体网络重模拟。
 
+### GTA 参数语义与当前 Ragdoll 试调
+
+- GTA仅静态核对本地源码，没有运行发行版对照。`TaskRageRagdoll.cpp::SetStiffness(0.5)`属于RAGE关节受冲量响应，`pharticulated/joint.h`明确它不等于自由运动肌肉增益，不能照填PCA AngularStrength。`ProcessJointRelaxation`仅在所核对多人分支执行；`ProcessWrithe`有ARTAssetID条件，不能当成通用人形默认行为。
+- RAGE `pharticulated/joint1dof.cpp::ComputeMuscleTorque` / `joint3dof.cpp`用角误差及速度误差求角加速度，再经惯性、步长与力矩限幅。NaturalMotion `NmRsEffectorInputWrapper.cpp::setStiffness(s,d)`写入K=s²、D=2sd；UE `PhysicsControlHelpers.h::ConvertStrengthToSpringParams`为K=(2πStrength)²、D=ExtraDamping+2·DampingRatio·2πStrength。只在相同加速度PD、目标/坐标、无额外阻尼且限力条件一致时，才有Strength≈s/(2π)、DampingRatio≈d；数字相近不证明两套求解等效。
+- `NmRsCBU_BraceForImpact.cpp`的某个CatchFall激活分支按bodyStiffness/12设置腿6、躯干9、手臂15，CatchFall入口还将手臂减1；腿/躯干阻尼0.5、手臂1。以bodyStiffness=12为样例约合腿0.955/0.5、躯干1.432/0.5、手臂2.228/1。`NmRsCBU_CatchFall.cpp`另有主动髋/膝/踝目标、handsAndKnees分支及阶段逻辑；仅降低刚度不会保证先跪地再后倒。
+- **当前用户接受的PCA Ragdoll基线：** ParentSpace AngularStrength/AngularDampingRatio=1.5/0.75，Torso=1.5/0.5、Arms=2.25/1、Legs=1/0.5。部位项仅稀疏覆盖这两个字段，WorldSpace禁用；保留原姿态目标、重力、BodyModifier、力矩模式及其他Profile。已移除早期双膝单独6/1.2覆盖，8/2也不是当前基线。PA保持原样，纯PA屈膝表现可接受，不将PCA下伸腿直接归因于PA锁膝。
+- 双膝父/子物理骨为thigh_l/calf_l与thigh_r/calf_r；PA膝约束Swing1/2各5°、Twist Limited 60°，具体轴向依约束框架，不能只凭字段名判断解剖弯曲方向。此次没有扩大关节角度、增加主动跪姿或动态衰减；参数修改后须显式Compile并回读authored/compiled数据，流程见[迁移工具](references/physics-asset-migration/tools.md)。
+
 ## PA / PhysicsControl 资产基线
 
 以下为历史迁移与运行时调查记录，参数以当时回读为准，后续资产改动须重新核对。
+
+- 2026-11-29 按用户要求从远端`origin/main`提交`818e01615a8fd36eb9fe5a5dcfc6bf785a8240fa`取回原PCA，经UE原生资产复制另存为同目录`PCA_Mannequin_Stiff`。其Ragdoll ParentSpace为AngularStrength=10、AngularDampingRatio=3，因此使用Stiff后缀；其余authored/compiled字段与远端版完整导出一致，PA仍引用现有`PA_Mannequin`。独立进程回读确认IsCompilationNeeded=false，无临时包依赖；当前调好版`PCA_Mannequin`的文件hash保持不变。该副本仅供原版备份/对照，未更改运行时引用。
+
+- 2026-11-29 用户确认已将旧 `PA_Mannequin_PC` 改名为同目录 `PA_Mannequin`；本轮回读 `PCA_Mannequin.PhysicsAsset` 已引用此正式路径，现为23体/22约束。用户反馈仅PA模拟表现可接受，要求保留PA，只放松PCA的Ragdoll。该Profile的ParentSpace启用，WorldSpace关闭，原AngularStrength=10、AngularDampingRatio=3；当前分部位参数见上方GTA小节，不将早期试调值作为默认。该值为本工程调参，不是GASP逐值移植。
+- 本轮曾将 `D:/Workspace/UnrealEngine/Projects/GASPALS` 的 `/GASPALS/Characters/UEFN_Mannequin/Rigs/PA_UEFN_Mannequin` 用作参考；用户随后确认当时开错GASP项目，此处数据只代表该GASPALS快照，不能当成用户原本要对照的GASP。该Rigs目录没有对应PCA，磁盘导出为23体/24约束，包含root与两条calf→pelvis交叉约束，目标则含额外neck_02；不能直接按数组或关节角度全量覆盖。目标22体AngularDamping=5、该参考各体=0是已回读差异，但用户明确保留本工程PA，本轮未修改此阻尼或其他PA数据。
 
 完整复用流程、用户资料包、不同骨架映射公式、统一脚本入口、工具限制及本轮全部参数/原脚本归档见 [PA/PCA 迁移流程](physics-asset-migration.md)。下次迁移由AGENTS先读该入口，不直接重跑Saved中的历史硬编码脚本。
 

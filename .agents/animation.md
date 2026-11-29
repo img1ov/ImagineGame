@@ -1,6 +1,22 @@
-# 动画曲线、FootPlacement 与 ControlRig
+# 动画曲线、FootPlacement、ControlRig 与姿势时序
 
-相关主题：[镜头](camera.md) · [装备表现与握持](equipment-presentation.md) · [Traversal](traversal.md) · [工程与编辑器](project.md)。
+相关主题：[镜头](camera.md) · [装备表现与握持](equipment-presentation.md) · [Ragdoll / PhysicsControl](ragdoll.md) · [Traversal](traversal.md) · [工程与编辑器](project.md)。
+
+## 物理混合、OffsetRootBone 与外观姿势时序
+
+- **本次错一帧的归因是代码集成时序缺口。** `B_Manny` 可见部件使用 `ABP_Mannequin_CopyPose`，`CopyPoseFromMesh.bUseAttachedParent=true`，组件模板为 PrePhysics。主 Mesh 开启 PhysicsControl 后，最终物理混合到 EndPhysics 才完成；原 `FIMGCharacterPartList::SpawnActorForEntry` 只依赖源 Primary Tick，消费者可能取得上一完成帧的组件空间姿势，再配上当前 Mesh 世界变换。胶囊瞬转使这个错位特别明显，进入 Ragdoll 也会触发。资产的 PrePhysics 配置适用于原先纯动画链，本次没有证据表明 PA/PCA 损坏或 OffsetRootBone 与 PhysicsControl 本身不兼容。
+- **现行合同：** 挂接到主 SkeletalMesh 的 Part，其 SkeletalMesh 在生成处设为 `TG_PostPhysics`，保留源 Primary Tick 依赖，并在存在 Ragdoll 协调器时依赖其 PostPhysics Tick。源 EndPhysics 和默认身体的拥有者视觉补偿完成后才运行消费者整段动画更新；只延后 Evaluate 不够，因为引擎 `AnimNode_CopyPoseFromMesh.cpp::PreUpdate` 已复制源 `GetComponentSpaceTransforms()`。`EndPhysicsTickFunction` 是 protected，不直接访问引擎受保护成员。姿势消费实现见[装备表现](equipment-presentation.md)，预测/平滑的阶段合同见[普通移动](locomotion.md#自主代理表现与排查)。
+- OffsetRootBone 在 `AnimNode_OffsetRootBone.cpp::Evaluate_AnyThread` 使用 AnimInstanceProxy 缓存的组件变换反向补偿；PhysicsControl 的 `PhysicsControlPoseData.cpp::Update` 将动画组件空间姿势乘 Mesh 世界变换，再由 `PhysicsControlComponentImpl.cpp::CalculateControlTargetData` 按相邻目标计算速度。补偿后的骨骼世界目标连续时，胶囊瞬转不必使身体目标瞬转；不能再无条件叠加同一胶囊旋转增量。
+- 当前 `ABP_Mannequin_Base` 节点静态 RotationMode=Accumulate、MaxRotationError=-1。实际 `Get_OffsetRootRotationMode` 的 OnGround 分支按 DefaultSlot 活动选择 Interpolate/Accumulate，Ragdoll 为 Release；`OnUpdate_OffsetRootBone` 的 ApplyDelta 输入来自 `CharacterProperties.BasedMovementDelta`，不是普通 Actor 转向。静态节点值不能替代运行时绑定值；后续改图须重新回读。Proxy 变换快照边界曾作为线索，但本次未证实它是故障源，未保留相关 Proxy 改写。
+
+排查与预防按以下顺序执行：
+
+1. 固定最小复现：单人、原地/移动瞬转、进入与退出 Ragdoll，分别比较纯动画、默认 PhysicalAnimation 和自由身体。CMC `RotationRate.Yaw=-1` 经 `GetAxisDeltaRotation` 给每帧 360° 上限，允许瞬转；改为 360°/s 后消失只是线索，不能代替修复。
+2. 先辨认对象和实例：胶囊、主动画/物理 Mesh、可见 Part、实际 AnimBP、PA/PCA、运行网络角色；端口或资源名称不足以证明连到正确工程。沿配置来源、激活门槛、控制目标、物理解算、最终混合、外观消费追踪，检查完整 Tick 阶段和并行动画完成点。
+3. 在同一帧记录 Actor/Mesh 变换、PhysicsControl 缓存目标、主 Mesh 最终 root/pelvis 和可见 Part root/pelvis；分别比较目标是否跳、主身体是否跳、外观是否落后一帧。姿势旋转用四元数最短角差比较，pelvis 接近俯仰 90° 时 Euler yaw 的 ±180° 跳变不等于真实旋转跳变。Slate 回调采样只代表该采样时点，不能单凭它推断所有子阶段。
+4. 只改变一个环节做实例级 A/B，再将证实的合同写回所属生成/调度位置。本次仅改变 Part Tick 阶段的临时修复经用户确认消除现象；不要把这个结果扩展成所有身体状态、网络和帧率均已验收。根刚体框架刷新是另一个由源码确认的 API 补齐，不能混称为本次 A/B 证明的根因。
+5. 后续验收覆盖瞬转、连续换向、默认/None/停用、入场/恢复、Part 重建、Mesh/PA 替换及三端表现；禁止消费者与源构成 Tick 环。复制的 Part 若自身也要参与物理或驱动更早阶段的系统，须重新设计其生产/消费阶段，不能直接沿用当前纯外观消费者合同。
+6. 临时采样先验证 Python 暴露 API 和有效 PIE 对象；C++ 的 `GetMesh()` 不保证有 Python `get_mesh()`，可核对反射属性 `mesh`。以 `py exec(open(r"绝对路径", encoding="utf-8").read())` 执行，脚本须可重入、等待正确世界、退出时关闭文件并注销回调；结束后删除当次脚本，不把机器/Actor 路径硬编码工具当成长期入口。
 
 ## Montage 稀疏曲线与 Slot 求值
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "PhysicsEngine/ConstraintInstance.h"
 #include "IMGRagdollComponent_PhysicsControl.generated.h"
 
 class UPhysicsControlAsset;
@@ -29,6 +30,20 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|PhysicsControl")
 	bool bAutoCreateControlComponent = true;
 
+	/** PCA profile used while active and outside a ragdoll session. None leaves the normal mesh untouched. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|PhysicsControl")
+	FName DefaultProfile = TEXT("PhysicalAnimation");
+
+	/** Optional runtime joint profile. None preserves the PA's authored constraints. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|PhysicsControl")
+	FName PhysicalAnimationConstraintProfile;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|PhysicsControl")
+	TArray<FName> LeftLegBones = { TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l") };
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|PhysicsControl")
+	TArray<FName> RightLegBones = { TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r") };
+
 	/** None uses the PCA's initial configuration. This profile is applied before the simulation override below. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|PhysicsControl")
 	FName RagdollProfile;
@@ -46,6 +61,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|PhysicsControl")
 	TArray<FName> RequiredBodyModifierSets;
 
+	virtual bool WantsDefaultBodySimulation() const override;
+	virtual void UpdateDefaultBodySimulation(float DeltaTime) override;
+	virtual void StopDefaultBodySimulation(bool bRestoreBodies = true) override;
 	virtual bool CanExecuteBody(USkeletalMeshComponent& Mesh) const override;
 	virtual bool StartBodySimulation(USkeletalMeshComponent& Mesh) override;
 	virtual bool IsBodySimulationValid() const override;
@@ -56,6 +74,11 @@ protected:
 private:
 	bool HasExplicitControlComponent() const;
 	bool ResolveControlComponent();
+	bool CreateControls(USkeletalMeshComponent& Mesh, FName Profile);
+	bool HasValidControls() const;
+	bool StartDefaultBodySimulation(USkeletalMeshComponent& Mesh);
+	bool ApplyPhysicalAnimationMesh(USkeletalMeshComponent& Mesh);
+	void RestoreDefaultMesh(USkeletalMeshComponent& Mesh, bool bRestoreBodies);
 	void ClearControls();
 	bool ValidateCreatedControls() const;
 
@@ -69,4 +92,17 @@ private:
 	bool bCreatedControlComponent = false;
 	bool bOwnsControlSetup = false;
 	bool bPreviousTickEnabled = false;
+
+	// Normal-profile state is restored before the base executor captures a ragdoll session.
+	FBodyStartFailureRecord DefaultBodyIdentity;
+	FSavedMeshBodyState SavedDefaultMeshState;
+	TMap<int32, FConstraintProfileProperties> SavedDefaultConstraintProfiles;
+	TMap<FName, TArray<FName>> DefaultLegCollisionPairs;
+	TWeakObjectPtr<UPhysicsControlAsset> DefaultControlAsset;
+	FName AppliedDefaultProfile;
+	FName AppliedConstraintProfile;
+	bool bDefaultProfileApplied = false;
+	bool bDefaultSetupFailed = false;
+	bool bChangingDefaultProfile = false;
+	bool bDefaultBodiesInvalidated = false;
 };

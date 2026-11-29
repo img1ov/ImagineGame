@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Components/ActorComponent.h"
-#include "Components/SkinnedMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Character/Ragdoll/IMGRagdollTypes.h"
 #include "IMGRagdollComponent.generated.h"
 
@@ -271,7 +271,64 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|Correction", meta = (ClampMin = "0", ForceUnits = "cm/s^2"))
 	float RemoteMaxVerticalAcceleration = 4000.f;
 
+	struct FSavedBodyInstanceState
+	{
+		FName BoneName;
+		FTransform WorldTransform = FTransform::Identity;
+		FVector LinearVelocity = FVector::ZeroVector;
+		FVector AngularVelocityRadians = FVector::ZeroVector;
+		bool bSimulatePhysics = false;
+		float PhysicsBlendWeight = 0.0f;
+		bool bUpdateKinematicFromSimulation = false;
+		TArray<ECollisionEnabled::Type, TInlineAllocator<4>> ShapeCollisions;
+	};
+
+	struct FSavedMeshBodyState
+	{
+		TWeakObjectPtr<USceneComponent> AttachParent;
+		FName AttachSocket;
+		FTransform RelativeTransform = FTransform::Identity;
+		FVector CharacterMeshOffset = FVector::ZeroVector;
+		FName CollisionProfile;
+		FCollisionResponseContainer CollisionResponses;
+		TEnumAsByte<ECollisionEnabled::Type> CollisionEnabled = ECollisionEnabled::NoCollision;
+		TEnumAsByte<ECollisionChannel> CollisionObjectType = ECC_Pawn;
+		EVisibilityBasedAnimTickOption VisibilityTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+		TEnumAsByte<EPhysicsTransformUpdateMode::Type> PhysicsTransformUpdateMode = EPhysicsTransformUpdateMode::SimulationUpatesComponentTransform;
+		bool bMeshTickEnabled = false;
+		bool bPauseAnims = false;
+		bool bBlendPhysics = false;
+		bool bEnableUpdateRateOptimizations = false;
+		bool bDedicatedServerPhysics = false;
+		bool bNoSkeletonUpdate = false;
+		TArray<FSavedBodyInstanceState> Bodies;
+
+		void Capture(USkeletalMeshComponent& Mesh, const ACharacter& OwnerCharacter);
+		void Restore(
+			USkeletalMeshComponent& Mesh,
+			const ACharacter* OwnerCharacter,
+			FName ExpectedCollisionProfile,
+			bool bRestoreBodies) const;
+		static void RefreshPhysicsBlending(USkeletalMeshComponent& Mesh);
+		void Reset();
+	};
+
+	struct FBodyStartFailureRecord
+	{
+		uint16 Session = 0;
+		TWeakObjectPtr<USkeletalMeshComponent> Mesh;
+		TWeakObjectPtr<USkeletalMesh> MeshAsset;
+		TWeakObjectPtr<UPhysicsAsset> PhysicsAsset;
+
+		bool Matches(uint16 InSession, const USkeletalMeshComponent& InMesh) const;
+		void Record(uint16 InSession, USkeletalMeshComponent& InMesh);
+		void Reset();
+	};
+
 	//~ Backend Physical Execution Seams
+	virtual bool WantsDefaultBodySimulation() const;
+	virtual void UpdateDefaultBodySimulation(float DeltaTime);
+	virtual void StopDefaultBodySimulation(bool bRestoreBodies = true);
 	virtual bool CanExecuteBody(USkeletalMeshComponent& Mesh) const;
 	virtual bool StartBodySimulation(USkeletalMeshComponent& Mesh);
 	virtual bool IsBodySimulationValid() const;
@@ -283,7 +340,9 @@ protected:
 
 	USkeletalMeshComponent* GetExecutionMesh() const;
 	bool IsBodyInputProducer() const;
+	bool ShouldRunDefaultBodySimulation() const;
 	void SetBodyIssue(EIMGRagdollBodyIssue Issue);
+	void CaptureRestartPose(USkeletalMeshComponent* DefaultBodyMesh = nullptr);
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -322,46 +381,6 @@ private:
 	FIMGRagdollRecoveryRepState RecoveryApproval;
 	FRecoveryPresentationState RecoveryPresentation;
 
-	struct FSavedBodyInstanceState
-	{
-		FName BoneName;
-		FTransform WorldTransform = FTransform::Identity;
-		FVector LinearVelocity = FVector::ZeroVector;
-		FVector AngularVelocityRadians = FVector::ZeroVector;
-		bool bSimulatePhysics = false;
-		float PhysicsBlendWeight = 0.0f;
-		bool bUpdateKinematicFromSimulation = false;
-		TArray<ECollisionEnabled::Type, TInlineAllocator<4>> ShapeCollisions;
-	};
-
-	struct FSavedMeshBodyState
-	{
-		TWeakObjectPtr<USceneComponent> AttachParent;
-		FName AttachSocket;
-		FTransform RelativeTransform = FTransform::Identity;
-		FVector CharacterMeshOffset = FVector::ZeroVector;
-		FName CollisionProfile;
-		FCollisionResponseContainer CollisionResponses;
-		TEnumAsByte<ECollisionEnabled::Type> CollisionEnabled = ECollisionEnabled::NoCollision;
-		TEnumAsByte<ECollisionChannel> CollisionObjectType = ECC_Pawn;
-		EVisibilityBasedAnimTickOption VisibilityTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
-		bool bMeshTickEnabled = false;
-		bool bPauseAnims = false;
-		bool bBlendPhysics = false;
-		bool bEnableUpdateRateOptimizations = false;
-		bool bDedicatedServerPhysics = false;
-		bool bNoSkeletonUpdate = false;
-		TArray<FSavedBodyInstanceState> Bodies;
-
-		void Capture(USkeletalMeshComponent& Mesh, const ACharacter& OwnerCharacter);
-		void Restore(
-			USkeletalMeshComponent& Mesh,
-			const ACharacter* OwnerCharacter,
-			FName ExpectedCollisionProfile,
-			bool bRestoreBodies) const;
-		void Reset();
-	};
-
 	struct FBodyExecutionSession
 	{
 		TWeakObjectPtr<USkeletalMeshComponent> Mesh;
@@ -399,6 +418,7 @@ private:
 
 	struct FRestartPoseCache
 	{
+		uint16 Session = 0;
 		TWeakObjectPtr<USkeletalMeshComponent> Mesh;
 		TWeakObjectPtr<UPhysicsAsset> PhysicsAsset;
 		TWeakObjectPtr<USkeletalMesh> MeshAsset;
@@ -407,19 +427,7 @@ private:
 		float CapsuleHeightOffset = 0.f;
 		TArray<FSavedBodyInstanceState> Bodies;
 
-		bool Matches(const USkeletalMeshComponent& InMesh) const;
-		void Reset();
-	};
-
-	struct FBodyStartFailureRecord
-	{
-		uint16 Session = 0;
-		TWeakObjectPtr<USkeletalMeshComponent> Mesh;
-		TWeakObjectPtr<USkeletalMesh> MeshAsset;
-		TWeakObjectPtr<UPhysicsAsset> PhysicsAsset;
-
 		bool Matches(uint16 InSession, const USkeletalMeshComponent& InMesh) const;
-		void Record(uint16 InSession, USkeletalMeshComponent& InMesh);
 		void Reset();
 	};
 
@@ -459,8 +467,9 @@ private:
 	void HandleCharacterPartsChanged(UIMGPawnComponent_CharacterParts* Parts);
 	void SetExecutionTickEnabled(bool bEnabled);
 	bool HasCurrentBody() const;
-	void CaptureRestartPose();
 	bool PrepareBodyMesh(USkeletalMeshComponent& Mesh, uint16 Session);
+	void FinishBodyStart(USkeletalMeshComponent& Mesh, const FVector& PosePelvis,
+		const FIMGRagdollBodyReference* Reference, bool bFreshLaunch, bool bHasRestartPose, double PhysicsPoseError);
 	void InitializeBodyVelocity(USkeletalMeshComponent& Mesh, const FVector& LaunchVelocity, bool bHasRestartPose, bool bInputProducer);
 	void ComputePoseFacing(const USkeletalMeshComponent& Mesh, float& OutFacingYaw, bool& bOutFaceUp) const;
 

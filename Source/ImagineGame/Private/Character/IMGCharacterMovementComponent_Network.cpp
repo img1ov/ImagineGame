@@ -227,6 +227,31 @@ public:
 	}
 };
 
+namespace IMGMovementNet
+{
+	static bool IsLocomotionMode(uint8 PackedMode, const UCharacterMovementComponent& Movement)
+	{
+		TEnumAsByte<EMovementMode> Mode;
+		TEnumAsByte<EMovementMode> GroundMode;
+		uint8 CustomMode = 0;
+		Movement.UnpackNetworkMovementMode(PackedMode, Mode, CustomMode, GroundMode);
+		return Mode == MOVE_Walking || Mode == MOVE_NavWalking || Mode == MOVE_Falling;
+	}
+
+	static bool CanResendLocomotionMove(const FSavedMove_Character& Move, const UCharacterMovementComponent& Movement)
+	{
+		const FSavedMove_IMG& IMGMove = static_cast<const FSavedMove_IMG&>(Move);
+		return !Move.bOldTimeStampBeforeReset
+			&& IsLocomotionMode(Move.StartPackedMovementMode, Movement) && IsLocomotionMode(Move.EndPackedMovementMode, Movement)
+			&& !Move.RootMotionMontage.IsValid() && !Move.RootMotionMovement.bHasRootMotion
+			&& !Move.SavedRootMotion.HasActiveRootMotionSources()
+			&& !MovementBaseUtility::IsDynamicBase(&Move.StartMovementBaseInterfaceData)
+			&& !MovementBaseUtility::IsDynamicBase(&Move.EndMovementBaseInterfaceData)
+			&& IMGMove.bSavedHasMovementRequest && IMGMove.SavedReplaySetups.IsEmpty()
+			&& IMGMove.SavedRagdollState.Phase == EIMGRagdollPhase::Inactive;
+	}
+}
+
 class FNetworkPredictionData_Client_IMG final : public FNetworkPredictionData_Client_Character
 {
 public:
@@ -304,6 +329,100 @@ FIMGCharacterNetworkMoveDataContainer::FIMGCharacterNetworkMoveDataContainer()
 	NewMoveData = &Moves[0];
 	PendingMoveData = &Moves[1];
 	OldMoveData = &Moves[2];
+}
+
+void FIMGCharacterNetworkMoveDataContainer::FillRedundantMoves(
+	const FSavedMove_Character& NewMove, const FSavedMove_Character* PendingMove,
+	const FNetworkPredictionData_Client_Character& ClientData, const UCharacterMovementComponent& Movement)
+{
+	NumRedundantMoves = 0;
+	if (!IMGMovementNet::CanResendLocomotionMove(NewMove, Movement)
+		|| (PendingMove && !IMGMovementNet::CanResendLocomotionMove(*PendingMove, Movement)))
+	{
+		return;
+	}
+
+	const FSavedMove_IMG& LatestMove = static_cast<const FSavedMove_IMG&>(NewMove);
+	const float FirstTimeStamp = PendingMove ? PendingMove->TimeStamp : NewMove.TimeStamp;
+	int32 LastIndex = ClientData.SavedMoves.Num() - 1;
+	while (LastIndex >= 0 && ClientData.SavedMoves[LastIndex]->TimeStamp >= FirstTimeStamp)
+	{
+		--LastIndex;
+	}
+	int32 FirstIndex = LastIndex + 1;
+	while (FirstIndex > 0 && LastIndex - FirstIndex + 1 < MaxRedundantMoves)
+	{
+		const FSavedMove_IMG& Candidate = static_cast<const FSavedMove_IMG&>(*ClientData.SavedMoves[FirstIndex - 1]);
+		if (!IMGMovementNet::CanResendLocomotionMove(Candidate, Movement)
+			|| Candidate.SavedMovementRequestGeneration != LatestMove.SavedMovementRequestGeneration
+			|| Candidate.SavedRagdollState.Session != LatestMove.SavedRagdollState.Session
+			|| Candidate.SavedRagdollState.Revision != LatestMove.SavedRagdollState.Revision
+			|| !Candidate.SavedMovementContext.HasSameParameters(LatestMove.SavedMovementContext))
+		{
+			break;
+		}
+		--FirstIndex;
+	}
+	for (int32 Index = FirstIndex; Index <= LastIndex; ++Index)
+	{
+		RedundantMoves[NumRedundantMoves++].ClientFillNetworkMoveData(
+			*ClientData.SavedMoves[Index], FCharacterNetworkMoveData::ENetworkMoveType::OldMove);
+	}
+}
+
+bool FIMGCharacterNetworkMoveDataContainer::Serialize(
+	UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap)
+{
+	if (!FCharacterNetworkMoveDataContainer::Serialize(CharacterMovement, Ar, PackageMap))
+	{
+		return false;
+	}
+
+	static_assert(MaxRedundantMoves < (1 << 4));
+	Ar.SerializeBits(&NumRedundantMoves, 4);
+	if (NumRedundantMoves > MaxRedundantMoves)
+	{
+		Ar.SetError();
+		return false;
+	}
+
+	bool bSuccess = true;
+	float PreviousTimeStamp = 0.f;
+	const float FirstTimeStamp = bHasPendingMove ? PendingMoveData->TimeStamp : NewMoveData->TimeStamp;
+	if (NumRedundantMoves > 0 && (!FMath::IsFinite(FirstTimeStamp) || FirstTimeStamp <= 0.f))
+	{
+		Ar.SetError();
+		return false;
+	}
+	for (uint8 Index = 0; Index < NumRedundantMoves; ++Index)
+	{
+		FIMGCharacterNetworkMoveData& Move = RedundantMoves[Index];
+		if (Ar.IsLoading())
+		{
+			Move = FIMGCharacterNetworkMoveData();
+			Move.NetworkMoveType = FCharacterNetworkMoveData::ENetworkMoveType::OldMove;
+			Move.bHasMovementRequest = true;
+		}
+		// Ground/air inputs without a dynamic base need no client location or extra context snapshot.
+		Ar << Move.TimeStamp;
+		bool bFieldSuccess = true;
+		Move.Acceleration.NetSerialize(Ar, PackageMap, bFieldSuccess);
+		bSuccess &= bFieldSuccess;
+		Move.ControlRotation.NetSerialize(Ar, PackageMap, bFieldSuccess);
+		bSuccess &= bFieldSuccess;
+		Ar << Move.CompressedMoveFlags;
+		Ar << Move.InputMagnitude;
+		Ar << Move.MovementRequest;
+		Ar << Move.MovementMode;
+		if (!FMath::IsFinite(Move.TimeStamp) || Move.TimeStamp <= PreviousTimeStamp || Move.TimeStamp >= FirstTimeStamp
+			|| !IMGMovementNet::IsLocomotionMode(Move.MovementMode, CharacterMovement))
+		{
+			Ar.SetError();
+			return false;
+		}
+		PreviousTimeStamp = Move.TimeStamp;
+	}
+	return bSuccess && !Ar.IsError();
 }
 
 void FIMGCharacterMoveResponseDataContainer::ServerFillResponseData(
@@ -498,7 +617,8 @@ bool UIMGCharacterMovementComponent::ApplyMovementRequest(const FVector& Input)
 			MovementRequestRuntime.Context,
 			Input,
 			CharacterOwner->bClientUpdating);
-	return bApplied && Generation == MovementRequestRuntime.Generation && HasMovementRequestProvider() && HasValidData();
+	return bApplied && Generation == MovementRequestRuntime.Generation
+		&& HasMovementRequestProvider() && HasValidData() && IsRegistered() && IsActive();
 }
 
 bool UIMGCharacterMovementComponent::CaptureMovementRequestContext(bool bCaptureRequest)
@@ -569,9 +689,10 @@ void UIMGCharacterMovementComponent::ControlledCharacterMove(const FVector& Inpu
 	}
 }
 
-void UIMGCharacterMovementComponent::PerformMovement(float DeltaSeconds)
+void UIMGCharacterMovementComponent::ApplyMovementRequestForSimulation()
 {
 	MovementRequestRuntime.bContextApplied = false;
+	MovementRequestRuntime.ParameterHash = 0;
 	if (HasValidData() && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
 	{
 		const FVector Input = MovementRequestRuntime.bHasRequestInput ? MovementRequestRuntime.RequestInput : Acceleration;
@@ -588,6 +709,11 @@ void UIMGCharacterMovementComponent::PerformMovement(float DeltaSeconds)
 			AnalogInputModifier = ComputeAnalogInputModifier();
 		}
 	}
+}
+
+void UIMGCharacterMovementComponent::PerformMovement(float DeltaSeconds)
+{
+	ApplyMovementRequestForSimulation();
 	Super::PerformMovement(DeltaSeconds);
 }
 
@@ -623,6 +749,98 @@ float UIMGCharacterMovementComponent::ComputeAnalogInputModifier() const
 		return IMGMovementNet::QuantizeInputMagnitude(Acceleration, GetMaxAcceleration()) / 255.f;
 	}
 	return Super::ComputeAnalogInputModifier();
+}
+
+void UIMGCharacterMovementComponent::CallServerMovePacked(
+	const FSavedMove_Character* NewMove, const FSavedMove_Character* PendingMove, const FSavedMove_Character* OldMove)
+{
+	IMGNetworkMoveData.NumRedundantMoves = 0;
+	if (NewMove && HasPredictionData_Client())
+	{
+		IMGNetworkMoveData.FillRedundantMoves(*NewMove, PendingMove, *GetPredictionData_Client_Character(), *this);
+	}
+	Super::CallServerMovePacked(NewMove, PendingMove, OldMove);
+}
+
+void UIMGCharacterMovementComponent::ServerMove_HandleMoveData(const FCharacterNetworkMoveDataContainer& MoveDataContainer)
+{
+	if (!HasValidData() || !IsActive())
+	{
+		return;
+	}
+	if (&MoveDataContainer != &IMGNetworkMoveData || IMGNetworkMoveData.NumRedundantMoves == 0
+		|| (!IsMovingOnGround() && !IsFalling())
+		|| ActiveRagdollState.Phase != EIMGRagdollPhase::Inactive || HasAnimRootMotion() || HasRootMotionSources())
+	{
+		Super::ServerMove_HandleMoveData(MoveDataContainer);
+		return;
+	}
+
+	TArray<FCharacterNetworkMoveData*, TInlineAllocator<FIMGCharacterNetworkMoveDataContainer::MaxRedundantMoves + 1>> OlderMoves;
+	FCharacterNetworkMoveData* NativeOldMove = MoveDataContainer.bHasOldMove ? MoveDataContainer.GetOldMoveData() : nullptr;
+	if (NativeOldMove && FMath::IsFinite(NativeOldMove->TimeStamp))
+	{
+		OlderMoves.Add(NativeOldMove);
+	}
+	for (uint8 Index = 0; Index < IMGNetworkMoveData.NumRedundantMoves; ++Index)
+	{
+		OlderMoves.Add(&IMGNetworkMoveData.RedundantMoves[Index]);
+	}
+	if (OlderMoves.Num() > 1)
+	{
+		OlderMoves.Sort([](const FCharacterNetworkMoveData& A, const FCharacterNetworkMoveData& B)
+		{
+			return A.TimeStamp < B.TimeStamp;
+		});
+	}
+
+	int32 RecoveredMoves = 0;
+	float FirstRecoveredTimeStamp = 0.f;
+	for (FCharacterNetworkMoveData* Move : OlderMoves)
+	{
+		if (!HasValidData() || !IsActive())
+		{
+			SetCurrentNetworkMoveData(nullptr);
+			return;
+		}
+		bool bTimeStampResetDetected = false;
+		if (!IsClientTimeStampValid(Move->TimeStamp, *GetPredictionData_Server_Character(), bTimeStampResetDetected))
+		{
+			continue;
+		}
+		const float PreviousTimeStamp = GetPredictionData_Server_Character()->CurrentClientTimeStamp;
+		SetCurrentNetworkMoveData(Move);
+		ServerMove_PerformMovement(*Move);
+		if (!HasValidData() || !IsActive())
+		{
+			SetCurrentNetworkMoveData(nullptr);
+			return;
+		}
+		if (Move != NativeOldMove
+			&& GetPredictionData_Server_Character()->CurrentClientTimeStamp != PreviousTimeStamp)
+		{
+			if (RecoveredMoves++ == 0)
+			{
+				FirstRecoveredTimeStamp = Move->TimeStamp;
+			}
+		}
+	}
+	SetCurrentNetworkMoveData(nullptr);
+	if (!HasValidData() || !IsActive())
+	{
+		return;
+	}
+	if (RecoveredMoves > 0 && GetMovementNetDiagnosticsLevel() >= 1)
+	{
+		UE_LOG(LogIMGMovementNet, Log, TEXT("[MoveResend] Actor=%s Recovered=%d First=%.6f Last=%.6f New=%.6f"),
+			*GetPathNameSafe(CharacterOwner.Get()), RecoveredMoves, FirstRecoveredTimeStamp,
+			GetPredictionData_Server_Character()->CurrentClientTimeStamp, MoveDataContainer.GetNewMoveData()->TimeStamp);
+	}
+
+	// The native handler still owns pending/new ordering, root-motion flags and final error checks.
+	FCharacterNetworkMoveDataContainer RemainingMoves = MoveDataContainer;
+	RemainingMoves.bHasOldMove = false;
+	Super::ServerMove_HandleMoveData(RemainingMoves);
 }
 
 void UIMGCharacterMovementComponent::MoveAutonomous(
@@ -858,15 +1076,17 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 	}
 
 	const FNetworkPredictionData_Client_Character* CurrentClientData = HasPredictionData_Client() ? GetPredictionData_Client_Character() : nullptr;
+	const int32 MoveIndex = CurrentClientData && Response.IsCorrection()
+		? CurrentClientData->GetSavedMoveIndex(Response.ClientAdjustment.TimeStamp) : INDEX_NONE;
 	bool bDiscardCorrection = false;
+	bool bPreEntryCorrection = false;
 	if (HasValidData()
 		&& IsActive()
 		&& Response.IsCorrection()
 		&& !bClientIgnoreMovementCorrections
-		&& CurrentClientData
-		&& CurrentClientData->GetSavedMoveIndex(Response.ClientAdjustment.TimeStamp) != INDEX_NONE)
+		&& MoveIndex != INDEX_NONE)
 	{
-		// Native correction and replay retain the pre-entry locomotion baseline.
+		const FSavedMove_IMG& CorrectedMove = static_cast<const FSavedMove_IMG&>(*CurrentClientData->SavedMoves[MoveIndex]);
 		TEnumAsByte<EMovementMode> ServerMode;
 		TEnumAsByte<EMovementMode> ServerGroundMode;
 		uint8 ServerCustomMode = 0;
@@ -875,9 +1095,19 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 			&& Response.RagdollState.Session == ActiveRagdollState.Session;
 		const bool bOldRagdollMode = ServerMode == MOVE_Custom
 			&& ServerCustomMode == static_cast<uint8>(EIMGCustomMovementMode::Ragdoll);
+		// Admission supersedes old locomotion corrections, including responses packed before admission.
+		bPreEntryCorrection = ActiveRagdollState.Session != 0
+			&& ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating
+			&& IsRagdollMovementMode()
+			&& (ServerMode == MOVE_Walking || ServerMode == MOVE_NavWalking || ServerMode == MOVE_Falling)
+			&& (CorrectedMove.SavedRagdollState.Session != ActiveRagdollState.Session
+				|| CorrectedMove.SavedRagdollState.Phase != EIMGRagdollPhase::Simulating);
 		// Approved placement/transfer is a terminal boundary, even while older moves still need ACKs.
-		bDiscardCorrection = bCurrentSession && ActiveRagdollState.Phase != EIMGRagdollPhase::Simulating
-			&& ((ActiveRagdollState.bHasRecovery && !Response.bRagdollPlacementReflected) || bOldRagdollMode);
+		const bool bTerminalState = ActiveRagdollState.Session != 0
+			&& ActiveRagdollState.Phase != EIMGRagdollPhase::Simulating;
+		bDiscardCorrection = bPreEntryCorrection
+			|| (bTerminalState && (bOldRagdollMode
+				|| (ActiveRagdollState.bHasRecovery && (!bCurrentSession || !Response.bRagdollPlacementReflected))));
 		ClientCorrectionFilter.Broadcast(MoveResponse, bDiscardCorrection);
 	}
 
@@ -930,10 +1160,11 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 		const FSavedMove_IMG* AckedMove = ClientData && ClientData->LastAckedMove.IsValid()
 			? static_cast<const FSavedMove_IMG*>(ClientData->LastAckedMove.Get()) : nullptr;
 		UE_LOG(LogIMGMovementNet, Log,
-			TEXT("[Correction] Actor=%s Move=%.6f Discarded=%d AckAdvanced=%d ServerPackedMode=%u CurrentPackedMode=%u ServerLocRaw=%s RelativeLoc=%d ServerVelRaw=%s RelativeVel=%d MontageCorrection=%d SourceCorrection=%d SavedMoves=%d RagdollSession=%u RagdollPhase=%u AckRagdollSession=%u"),
+			TEXT("[Correction] Actor=%s Move=%.6f Discarded=%d PreEntryDiscarded=%d AckAdvanced=%d ServerPackedMode=%u CurrentPackedMode=%u ServerLocRaw=%s RelativeLoc=%d ServerVelRaw=%s RelativeVel=%d MontageCorrection=%d SourceCorrection=%d SavedMoves=%d RagdollSession=%u RagdollPhase=%u ResponseRagdollSession=%u PlacementReflected=%d AckRagdollSession=%u"),
 			*GetPathNameSafe(CharacterOwner.Get()),
 			Response.ClientAdjustment.TimeStamp,
 			bDiscardCorrection,
+			bDiscardCorrection && bPreEntryCorrection,
 			bAckAdvanced,
 			Response.ClientAdjustment.MovementMode,
 			PackNetworkMovementMode(),
@@ -945,6 +1176,8 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 			Response.bRootMotionSourceCorrection,
 			ClientData ? ClientData->SavedMoves.Num() : 0,
 			ActiveRagdollState.Session, static_cast<uint8>(ActiveRagdollState.Phase),
+			Response.bHasRagdollState ? static_cast<uint32>(Response.RagdollState.Session) : 0u,
+			Response.bRagdollPlacementReflected,
 			AckedMove ? AckedMove->SavedRagdollInput.Session : 0);
 	}
 

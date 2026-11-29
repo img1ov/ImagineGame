@@ -17,10 +17,11 @@ namespace IMGCharacterCore
 	static TAutoConsoleVariable<int32> CVarMovementNetDiagnostics(
 		TEXT("IMG.Movement.NetDiagnostics"),
 		0,
-		TEXT("0: Off. 1: Packed corrections, movement context differences and owner mesh offsets. 2: Also log velocity simulation inputs and outcomes."),
+		TEXT("0: Off. 1: Packed corrections, input recovery, mode changes, context differences and owner mesh offsets. 2: Also log velocity simulation inputs and outcomes."),
 		ECVF_Default);
 
 	static float GroundTraceDistance = 100000.0f;
+	constexpr float MaxLocomotionSimulationTimeStep = 1.f / 60.f;
 	static FAutoConsoleVariableRef CVar_GroundTraceDistance(
 		TEXT("IMGCharacter.GroundTraceDistance"),
 		GroundTraceDistance,
@@ -120,8 +121,54 @@ float UIMGCharacterMovementComponent::GetMaxSpeed() const
 	return IsCrawling() && IsMovingOnGround() ? FMath::Min(MaxSpeed, MaxCrawlSpeed) : MaxSpeed;
 }
 
+void UIMGCharacterMovementComponent::StartNewPhysics(float DeltaTime, int32 Iterations)
+{
+	if (DeltaTime < MIN_TICK_TIME || Iterations >= MaxSimulationIterations || !HasValidData())
+	{
+		return;
+	}
+	if ((!IsMovingOnGround() && !IsFalling()) || !MovementRequestRuntime.bContextApplied || IsRagdollRecovering()
+		|| HasAnimRootMotion() || HasRootMotionSources() || UpdatedComponent->IsSimulatingPhysics())
+	{
+		Super::StartNewPhysics(DeltaTime, Iterations);
+		return;
+	}
+
+	// Re-evaluate the recorded request when remaining time crosses a takeoff/landing boundary.
+	ApplyMovementRequestForSimulation();
+	if (!HasValidData() || !IsRegistered() || !IsActive())
+	{
+		return;
+	}
+	if ((!IsMovingOnGround() && !IsFalling()) || !MovementRequestRuntime.bContextApplied || IsRagdollRecovering()
+		|| HasAnimRootMotion() || HasRootMotionSources())
+	{
+		Super::StartNewPhysics(DeltaTime, Iterations);
+		return;
+	}
+
+	// Preserve native iteration limits and falling's air-control acceleration scope.
+	TGuardValue<float> StepLimit(MaxSimulationTimeStep,
+		FMath::Min(MaxSimulationTimeStep, IMGCharacterCore::MaxLocomotionSimulationTimeStep));
+	Super::StartNewPhysics(DeltaTime, Iterations);
+}
+
 void UIMGCharacterMovementComponent::CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration)
 {
+	if (IsMovingOnGround() && MovementRequestRuntime.bContextApplied && !IsRagdollRecovering()
+		&& !HasAnimRootMotion() && !HasRootMotionSources())
+	{
+		// Speed-dependent rules and input strength must use this physics step's starting velocity.
+		ApplyMovementRequestForSimulation();
+		if (!HasValidData() || !IsRegistered() || !IsActive() || !IsMovingOnGround())
+		{
+			return;
+		}
+		// A provider released by its callback may have restored the native movement parameters.
+		Friction = GroundFriction;
+		BrakingDeceleration = GetMaxBrakingDeceleration();
+	}
+
 	const bool bRecord = GetMovementNetDiagnosticsLevel() >= 2
 		&& HasValidData()
 		&& (CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy
@@ -321,9 +368,25 @@ void UIMGCharacterMovementComponent::OnMovementModeChanged(EMovementMode Previou
 	}
 
 	if (!CharacterOwner->bClientUpdating
-		&& (bWasRagdoll != bIsRagdoll || IsRagdollRecovering() || ActiveRagdollState.bExternalTransition))
+		&& (bWasRagdoll != bIsRagdoll
+			|| (PreviousMovementMode == MOVE_None) != (MovementMode == MOVE_None)
+			|| IsRagdollRecovering() || ActiveRagdollState.bExternalTransition))
 	{
 		OnRagdollMovementUpdated.Broadcast();
+	}
+	if (GetMovementNetDiagnosticsLevel() >= 1 && HasValidData()
+		&& (CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy
+			|| (CharacterOwner->HasAuthority() && CharacterOwner->GetRemoteRole() == ROLE_AutonomousProxy)))
+	{
+		const FCharacterNetworkMoveData* MoveData = GetCurrentNetworkMoveData();
+		const float MoveTime = MoveData ? MoveData->TimeStamp
+			: (HasPredictionData_Client() ? GetPredictionData_Client_Character()->CurrentTimeStamp : -1.f);
+		UE_LOG(LogIMGMovementNet, Log,
+			TEXT("[MovementMode] Actor=%s Stage=%s Move=%.6f From=%u:%u To=%u:%u Packed=%u Velocity=%s"),
+			*GetPathNameSafe(CharacterOwner.Get()),
+			CharacterOwner->bClientUpdating ? TEXT("Replay") : (CharacterOwner->HasAuthority() ? TEXT("Authority") : TEXT("Client")),
+			MoveTime, static_cast<uint8>(PreviousMovementMode), PreviousCustomMode,
+			static_cast<uint8>(MovementMode), CustomMovementMode, PackNetworkMovementMode(), *Velocity.ToCompactString());
 	}
 }
 
@@ -397,6 +460,16 @@ void UIMGCharacterMovementComponent::TeardownMovementSubsystems(bool bEndingPlay
 	}
 }
 
+void UIMGCharacterMovementComponent::Activate(bool bReset)
+{
+	const bool bWasActive = IsActive();
+	Super::Activate(bReset);
+	if (!bWasActive && IsActive() && !IsBeingDestroyed())
+	{
+		OnRagdollMovementUpdated.Broadcast();
+	}
+}
+
 void UIMGCharacterMovementComponent::Deactivate()
 {
 	TeardownMovementSubsystems(/*bEndingPlay=*/false, /*bBroadcastRagdollUpdate=*/false);
@@ -426,5 +499,9 @@ void UIMGCharacterMovementComponent::OnRep_IsActive()
 	if (!IsActive())
 	{
 		TeardownMovementSubsystems(/*bEndingPlay=*/false, /*bBroadcastRagdollUpdate=*/true);
+	}
+	else if (!IsBeingDestroyed())
+	{
+		OnRagdollMovementUpdated.Broadcast();
 	}
 }

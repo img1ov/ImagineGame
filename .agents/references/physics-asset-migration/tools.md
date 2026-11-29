@@ -111,6 +111,16 @@ PreviewSkeletalMesh的Value应为已加载Mesh对象，传SoftObjectPath包装�
 
 PCA：`pca.call_method('Compile')` 后 `IsCompilationNeeded` 应为false，再保存并回读。Compile只保证authored数据折叠成运行数据，不证明每个运行时Control/Set名称引用都正确。
 
+通过ObjectTools修改并保存`MyProfiles`不会自动同步运行时`Profiles`，即使`bAutoCompileProfiles=true`且PCA编辑器已打开。自动编译回调由`PhysicsControlAssetProfileDetailsCustomization.cpp`的PropertyHandle变化触发；通用属性setter不等于该Details操作。须显式Compile，并以新进程磁盘导出同时核对`MyProfiles/Profiles`，不能只看保存返回true。
+
+桌面捕获报`window capture timed out`/`FrameArrived timed out`时，Unreal自身`CaptureEditorImage`仍可能可用；不据此猜测权限原因。只读Python commandlet可用临时`-EnablePlugins=PythonScriptPlugin -nullrhi -unattended`导出；本机Zen不可达时曾用`-ddc=NoZenLocalFallback`，不把该环境降级写入项目配置。
+
+ObjectTools对数组同时改元素和增长长度会拒绝：`ArrayAdd: elements changed alongside the size change; insertion points are ambiguous`。先同长度改值/重命名，再仅追加新元素；每阶段检查isError并回读，失败不能当成已应用。此处只涉及反射配置数组，不修改PA不可反射碰撞表。
+
+已遇到EditorAssetLibrary.delete_asset返回true，但只读uasset仍在磁盘；清理不能只信返回值，需检查文件和最终资产依赖。远端PCA备份先记录远端提交和当前资产hash，使用同短名的临时导入包加载，再通过UE原生duplicate_asset生成正确的新包/对象名；不能仅给uasset文件改名。独立进程回读新对象名、authored/compiled参数、IsCompilationNeeded及依赖，确认无临时包引用且当前资产hash未变；临时导入包不提交。
+
+当次采样/导出/热修复脚本在结论写入主题后清理，日志/采样证据可留Saved；正式复用入口是`.agents/tools/physics_asset_migration`。只删除逐一确认属于本任务的脚本，保留其他任务文件；若存在活动回调先注销，文件删除不会卸载编辑器内的Python函数。PIE实例热修复不等于已构建的永久C++修复。
+
 配置比较同时读取PhysicsSettings CDO与INI文本；CVar SearchCVars('p.')结果可能包含字符串中带p.的非物理项，比较报告应过滤真实前缀 `p.` 并分别记录缺失项/值差异。编辑器工具属性的JSON字段名来自实时schema，和Python snake_case、C++原始名不是同一个命名空间。
 
 ## Windows UI降级路径

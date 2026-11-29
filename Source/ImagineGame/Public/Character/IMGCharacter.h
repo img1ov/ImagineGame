@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ModularCharacter.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "AbilitySystemInterface.h"
 #include "GameplayCueInterface.h"
 #include "GameplayTagAssetInterface.h"
@@ -23,6 +24,17 @@ class UIMGAbilitySystemComponent;
 struct FFrame;
 struct FGameplayTag;
 struct FGameplayTagContainer;
+
+/** Character-owned target frame; per-body simulation does not own this component's movement. */
+UCLASS(MinimalAPI)
+class UIMGCharacterMeshComponent : public USkeletalMeshComponent
+{
+	GENERATED_BODY()
+
+protected:
+	UE_API virtual bool MoveComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,
+		FHitResult* OutHit, EMoveComponentFlags MoveFlags, ETeleportType Teleport) override;
+};
 
 
 /**

@@ -62,8 +62,16 @@ struct IMAGINEGAME_API FIMGCharacterNetworkMoveData : FCharacterNetworkMoveData
 
 struct IMAGINEGAME_API FIMGCharacterNetworkMoveDataContainer : FCharacterNetworkMoveDataContainer
 {
+	static constexpr int32 MaxRedundantMoves = 8;
+
 	FIMGCharacterNetworkMoveDataContainer();
 	FIMGCharacterNetworkMoveData Moves[3];
+	FIMGCharacterNetworkMoveData RedundantMoves[MaxRedundantMoves];
+	uint8 NumRedundantMoves = 0;
+
+	void FillRedundantMoves(const FSavedMove_Character& NewMove, const FSavedMove_Character* PendingMove,
+		const FNetworkPredictionData_Client_Character& ClientData, const UCharacterMovementComponent& Movement);
+	virtual bool Serialize(UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap) override;
 };
 
 struct IMAGINEGAME_API FIMGCharacterMoveResponseDataContainer : FCharacterMoveResponseDataContainer
@@ -163,7 +171,7 @@ struct FIMGMovementRequestRuntime
 	void ResetHistory();
 };
 
-/** Transient runtime state for autonomous proxy small-correction mesh smoothing. */
+/** Transient runtime state for autonomous proxy bounded locomotion-correction mesh smoothing. */
 struct FIMGAutonomousMeshSmoothingState
 {
 	TWeakObjectPtr<USkeletalMeshComponent> Mesh;
@@ -243,12 +251,15 @@ public:
 	//~ Core Movement & UMovementComponent Overrides
 	UE_API virtual void ControlledCharacterMove(const FVector& InputVector, float DeltaSeconds) override;
 	UE_API virtual void PerformMovement(float DeltaSeconds) override;
+	UE_API virtual void StartNewPhysics(float DeltaTime, int32 Iterations) override;
 	UE_API virtual bool ForcePositionUpdate(float DeltaTime) override;
 	UE_API virtual bool CanAttemptJump() const override;
 	UE_API virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
 	UE_API virtual void SimulateMovement(float DeltaTime) override;
 	UE_API virtual void SimulatedTick(float DeltaSeconds) override;
 	UE_API virtual void SmoothClientPosition(float DeltaSeconds) override;
+	// Called after the default body's physics blend, before visible parts consume its pose.
+	UE_API void FinalizeAutonomousMeshSmoothing();
 	UE_API virtual float GetMaxSpeed() const override;
 	UE_API virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
 	UE_API virtual void Crouch(bool bClientSimulation = false) override;
@@ -261,6 +272,8 @@ public:
 	UE_API virtual void OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode) override;
 	UE_API virtual void PhysicsRotation(float DeltaTime) override;
 	UE_API virtual void MoveAutonomous(float ClientTimeStamp, float DeltaTime, uint8 CompressedFlags, const FVector& NewAccel) override;
+	UE_API virtual void CallServerMovePacked(const FSavedMove_Character* NewMove, const FSavedMove_Character* PendingMove, const FSavedMove_Character* OldMove) override;
+	UE_API virtual void ServerMove_HandleMoveData(const FCharacterNetworkMoveDataContainer& MoveDataContainer) override;
 	UE_API virtual void ClientHandleMoveResponse(const FCharacterMoveResponseDataContainer& MoveResponse) override;
 	UE_API virtual bool ClientUpdatePositionAfterServerUpdate() override;
 	UE_API virtual void OnTeleported() override;
@@ -275,6 +288,7 @@ public:
 		uint8 ClientMovementMode) override;
 	UE_API virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	UE_API virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	UE_API virtual void Activate(bool bReset = false) override;
 	UE_API virtual void Deactivate() override;
 	UE_API virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	UE_API virtual void OnRep_IsActive() override;
@@ -472,6 +486,7 @@ protected:
 
 private:
 	static int32 GetMovementNetDiagnosticsLevel();
+	void ApplyMovementRequestForSimulation();
 	void TeardownMovementSubsystems(bool bEndingPlay, bool bBroadcastRagdollUpdate);
 	void HandleMoveResponse_MovementContext(
 		const FIMGCharacterMoveResponseDataContainer& Response,
@@ -483,7 +498,7 @@ private:
 
 	USkeletalMeshComponent* GetAutonomousSmoothingMesh() const;
 	void FinishAutonomousMeshCorrection();
-	void ApplyAutonomousMeshOffset();
+	void ApplyAutonomousMeshOffset(bool bAfterPhysics = false);
 	void RemoveAutonomousMeshOffset();
 	void ResetAutonomousMeshSmoothing();
 	void DecayAutonomousMeshOffset(float DeltaTime);

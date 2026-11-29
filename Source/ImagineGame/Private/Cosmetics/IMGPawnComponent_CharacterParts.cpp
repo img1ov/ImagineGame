@@ -2,6 +2,7 @@
 
 #include "Cosmetics/IMGPawnComponent_CharacterParts.h"
 
+#include "Character/Ragdoll/IMGRagdollComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/GameFrameworkComponentManager.h"
 #include "Cosmetics/IMGCharacterPartTypes.h"
@@ -191,6 +192,22 @@ bool FIMGCharacterPartList::SpawnActorForEntry(FIMGAppliedCharacterPartEntry& En
 					if (USceneComponent* SpawnedRootComponent = SpawnedActor->GetRootComponent())
 					{
 						SpawnedRootComponent->AddTickPrerequisiteComponent(ComponentToAttachTo);
+					}
+					if (USkeletalMeshComponent* SourceMesh = Cast<USkeletalMeshComponent>(ComponentToAttachTo))
+					{
+						UIMGRagdollComponent* BodyCoordinator = SourceMesh->GetOwner()->FindComponentByClass<UIMGRagdollComponent>();
+						TInlineComponentArray<USkeletalMeshComponent*> PartMeshes;
+						SpawnedActor->GetComponents(PartMeshes);
+						for (USkeletalMeshComponent* PartMesh : PartMeshes)
+						{
+							// CopyPose/retarget needs the source's EndPhysics blend, not only its primary animation tick.
+							PartMesh->SetTickGroup(TG_PostPhysics);
+							PartMesh->AddTickPrerequisiteComponent(SourceMesh);
+							if (BodyCoordinator)
+							{
+								PartMesh->AddTickPrerequisiteComponent(BodyCoordinator);
+							}
+						}
 					}
 				}
 

@@ -3,6 +3,8 @@
 #include "Character/Ragdoll/IMGRagdollTypes.h"
 
 class UIMGCharacterMovementComponent;
+struct FCollisionQueryParams;
+struct FCollisionResponseParams;
 
 /** Capsule movement only. Does not depend on the coordinator, body driver or animation. */
 class IMAGINEGAME_API FIMGCustomMovementMode_Ragdoll
@@ -48,6 +50,10 @@ public:
 	FIMGRagdollMovementInput Input;
 
 private:
+	bool ResolveWalkableFloorPosition(
+		const UIMGCharacterMovementComponent& Movement, const FQuat& Rotation,
+		const FCollisionQueryParams& Query, const FCollisionResponseParams& Responses,
+		FVector& InOutPosition, EIMGRagdollIssue& OutIssue) const;
 	void NormalizeStance(UIMGCharacterMovementComponent& Movement);
 	bool GetBodyLocation(
 		const UIMGCharacterMovementComponent& Movement,

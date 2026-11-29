@@ -11,6 +11,7 @@
 #include "Character/IMGPawnExtensionComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Net/UnrealNetwork.h"
+#include "PhysicsEngine/BodyInstance.h"
 #include "Player/IMGPlayerController.h"
 #include "Player/IMGPlayerState.h"
 
@@ -124,8 +125,25 @@ bool FSharedRepMovement::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool
 	return true;
 }
 
+bool UIMGCharacterMeshComponent::MoveComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,
+	FHitResult* OutHit, EMoveComponentFlags MoveFlags, ETeleportType Teleport)
+{
+	if (PhysicsTransformUpdateMode == EPhysicsTransformUpdateMode::ComponentTransformIsKinematic
+		&& Teleport == ETeleportType::None)
+	{
+		if (const FBodyInstance* RootBody = GetBodyInstance(); RootBody && RootBody->IsInstanceSimulatingPhysics())
+		{
+			// Move the animation target frame, leaving simulated bodies and their velocities in world space.
+			MoveFlags |= MOVECOMP_SkipPhysicsMove;
+		}
+	}
+	return Super::MoveComponentImpl(Delta, NewRotation, bSweep, OutHit, MoveFlags, Teleport);
+}
+
 AIMGCharacter::AIMGCharacter(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer.SetDefaultSubobjectClass<UIMGCharacterMovementComponent>(ACharacter::CharacterMovementComponentName))
+	: Super(ObjectInitializer
+		.SetDefaultSubobjectClass<UIMGCharacterMovementComponent>(ACharacter::CharacterMovementComponentName)
+		.SetDefaultSubobjectClass<UIMGCharacterMeshComponent>(ACharacter::MeshComponentName))
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = true;

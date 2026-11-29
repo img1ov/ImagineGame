@@ -57,6 +57,7 @@
   - 表面法线累加排除 `bStartPenetrating` 退穿法线；多候选循环保留最优候选的失败原因，不被低分候选覆盖；策略拒绝与运动限制拒绝返回各自准确的失败码。
   - 裁剪动画片段（`FAnimSegment`）上的 Notify 时间须夹到 Montage `[0, PlayLength]`；分段路径映射须覆盖非末段跳段边界 `Range.Y`。
 - **AnimNode 线程与状态守卫。**
+  - 跨 Mesh 姿势消费必须依赖源姿势的实际完成阶段。源含物理混合时，仅依赖其 Primary Tick 不足以保证当前帧结果；CopyPose 的 `PreUpdate` 也须在源 EndPhysics 之后。不得用降低转向速度、提高阻尼或逐帧传送掩盖时序错误；本工程合同见 [动画](animation.md#物理混合offsetrootbone-与外观姿势时序)。
   - `PreUpdate`（游戏线程）入口判空 `InAnimInstance`，只读玩法状态并拷贝纯数值变换快照；`Evaluate*_AnyThread` 严禁读取玩法 `UObject` 或发起碰撞查询。
   - Alpha 归零或暂缺样本时只重置接触状态，不要每帧调用 `ScaleBiasClamp.Reinitialize()`，避免破坏 `bInterpResult` 导致下次淡入跳变。
   - 对存在前置约束的配置对（如 `ContactBreakDistance >= MaxHandCorrectionDistance`），运行时做显式夹持兜底，不只依赖注释约束配置者。
