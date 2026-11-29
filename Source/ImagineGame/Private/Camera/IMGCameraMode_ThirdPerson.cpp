@@ -4,6 +4,7 @@
 #include "Animation/AnimInstance.h"
 #include "Camera/IMGCameraComponent.h"
 #include "Camera/IMGCameraMode.h"
+#include "Character/IMGCharacterMovementComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -83,9 +84,13 @@ void UIMGCameraMode_ThirdPerson::UpdateView(float DeltaTime)
 	const TWeakObjectPtr<AActor> ViewTarget = GetTargetActor();
 	const FRotator PreviousControlRotation = View.ControlRotation;
 
-	const FVector DesiredPivotLocation = UpdateViewpoint(GetPivotLocation(), DeltaTime);
+	const FVector ViewpointLocation = UpdateViewpoint(GetPivotLocation(), DeltaTime);
 	const ACharacter* Character = Cast<ACharacter>(ViewTarget.Get());
 	const UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+	const UIMGCharacterMovementComponent* IMGMovement = Cast<UIMGCharacterMovementComponent>(Movement);
+	// Apply after capsule-relative viewpoint damping so a correction cannot enter that spring a second time.
+	const FVector DesiredPivotLocation = ViewpointLocation
+		+ (IMGMovement ? IMGMovement->GetAutonomousCorrectionOffset() : FVector::ZeroVector);
 	const FVector UpAxis = Movement ? -Movement->GetGravityDirection() : FVector::UpVector;
 	const FVector PivotLocation = UpdateCameraLag(DesiredPivotLocation, DeltaTime)
 		+ UpAxis * UpdatePelvisOffset(DeltaTime);

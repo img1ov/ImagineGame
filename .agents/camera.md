@@ -4,6 +4,7 @@
 
 ## 调用链与职责
 
+- 普通本地自主代理的网络纠偏表现来自 CMC 的单一三维偏移 `GetAutonomousCorrectionOffset`，与 Mesh 共用重放后的净位移补偿及衰减状态。TPS 在 UpdateViewpoint 的胶囊相对眼高过渡之后、位置 Lag/Framing/碰撞之前加该偏移，避免权威胶囊跳变经相对视点弹簧再次引入。相机不另存纠偏状态、不采 Mesh 骨骼或改 Pawn 标准视点；传送、Root Motion 纠偏、Ragdoll 和无效 Mesh 仍遵守 CMC 门槛，模拟代理保留原网络表现。碰撞锚点仍来自真实角色几何，碰撞约束可以优先于视觉连续性；此接入尚需坡边/台阶的联机运行验证。
 - Hero.DetermineCameraMode 选择能力覆盖或 PawnData.DefaultCameraMode，CameraComponent 回退 Default；CameraModeStack 更新/混合，CameraComponent 输出视图。TPS 顺序为 Pawn 标准视点 → 相对视点过渡 → 位置 Lag/骨盆补偿 → Framing 基础枢轴/轨道/可选焦点 → 碰撞请求；Component 在栈混合及单帧FOV偏移后统一推进/叠加 Shake，再防穿墙，再修正离轴后的 LookAt，最后按实际朝向扫描近裁面。旋转误差使用本模式 FOV、UE 投影及分屏尺寸，不按栈混合或后续特效重算；无本地目标 Controller/视口时按相机 AspectRatio 回退。
 - `Camera/IMGCameraDamping.h/.cpp` 为项目相机阻尼库，合并标量/FVector 弹簧核、`FIMGCameraLocationDampingState` 的位置 Lag 与既有 `FIMGCameraRotationDamping*` 类型；保留反射类型名及 CameraMode 属性名/默认值。`IMGCameraShake.h/.cpp` 独立提供振荡/包络。各 CameraMode 按需持有本方数值状态；位置、旋转、骨盆及不同 Mode 不共享历史。阻尼依赖从 Mode 指向算法库，Shake 依赖从 Component 经原生适配指向算法库，数值层不查 World、角色、动画、Controller、GAS 或视口，不自行 Tick/复制。新增效果的可复用运算/数值状态扩展相机算法层；模式的采样/构图归 Mode，通用 Shake 的来源/调度/数值边界见 [Shake 调度与旋转阻尼职责](camera-shake.md)。不向 ABP、CMC 或 Mesh 写回。
 - View.ControlRotation 保留原始期望朝向，阻尼/Shake 只改表现。武器和 AimAssistInputModifier 仍取最终玩家视点，因而受镜头表现影响。

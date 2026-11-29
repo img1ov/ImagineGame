@@ -185,8 +185,7 @@ void UIMGCharacterMovementComponent::FinishAutonomousMeshCorrection()
 		&& PostReplayDelta.SizeSquared() <= FMath::Square(IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance);
 	if (bSmoothCorrection)
 	{
-		const FVector PlanarCorrection = FVector::VectorPlaneProject(PostReplayDelta, GetGravityDirection());
-		AutonomousMeshSmoothing.WorldOffset = (AutonomousMeshSmoothing.WorldOffset - PlanarCorrection)
+		AutonomousMeshSmoothing.WorldOffset = (AutonomousMeshSmoothing.WorldOffset - PostReplayDelta)
 			.GetClampedToMaxSize(IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance);
 	}
 	else
@@ -203,6 +202,13 @@ void UIMGCharacterMovementComponent::FinishAutonomousMeshCorrection()
 			*AutonomousMeshSmoothing.WorldOffset.ToCompactString(),
 			bSmoothCorrection, IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance);
 	}
+}
+
+FVector UIMGCharacterMovementComponent::GetAutonomousCorrectionOffset() const
+{
+	const USkeletalMeshComponent* Mesh = GetAutonomousSmoothingMesh();
+	return Mesh && Mesh == AutonomousMeshSmoothing.Mesh.Get()
+		? AutonomousMeshSmoothing.WorldOffset : FVector::ZeroVector;
 }
 
 void UIMGCharacterMovementComponent::DecayAutonomousMeshOffset(float DeltaTime)

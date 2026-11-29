@@ -265,6 +265,8 @@ public:
 	UE_API virtual void SmoothClientPosition(float DeltaSeconds) override;
 	// Called after the default body's physics blend, before visible parts consume its pose.
 	UE_API void FinalizeAutonomousMeshSmoothing();
+	/** Shared world-space presentation offset after owner correction replay; never changes collision or simulation. */
+	UE_API FVector GetAutonomousCorrectionOffset() const;
 	UE_API virtual float GetMaxSpeed() const override;
 	UE_API virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
 	UE_API virtual void ProcessLanded(const FHitResult& Hit, float remainingTime, int32 Iterations) override;
