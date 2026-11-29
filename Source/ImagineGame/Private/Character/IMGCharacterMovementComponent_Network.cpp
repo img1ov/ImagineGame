@@ -8,6 +8,8 @@
 
 namespace IMGMovementNet
 {
+	constexpr double LocomotionPositionErrorTolerance = 5.0;
+
 	static uint8 QuantizeInputMagnitude(const FVector& InputAcceleration, float MaxAcceleration)
 	{
 		if (!FMath::IsFinite(MaxAcceleration) || MaxAcceleration <= UE_SMALL_NUMBER || InputAcceleration.ContainsNaN())
@@ -35,6 +37,7 @@ void FIMGMovementRequestRuntime::ResetHistory()
 	bContextApplied = false;
 	ParameterHash = 0;
 	ContextTimeStamp = 0.f;
+	SimulationTimeRemaining = 0.f;
 	AdjustmentContext = FMovementSimulationContext();
 	AdjustmentGeneration = 0;
 	AdjustmentTimeStamp = 0.f;
@@ -187,6 +190,11 @@ public:
 			&& bSavedHasMovementRequest
 			&& SavedMovementRequestGeneration == Runtime.Generation;
 		Runtime.Request = Runtime.bHasRequest ? SavedMovementRequest : 0;
+		if (Runtime.bHasRequest && Runtime.Context.SimulationState.Num() == SavedMovementContext.SimulationState.Num())
+		{
+			// Replay continues from the authority baseline and then the preceding replayed move.
+			SavedMovementContext.SimulationState = Runtime.Context.SimulationState;
+		}
 		Runtime.Context = Runtime.bHasRequest ? SavedMovementContext : FMovementSimulationContext();
 		Movement->ResolveMovementContext(Runtime.Context);
 
@@ -200,6 +208,20 @@ public:
 		Movement->bUseSeparateBrakingFriction = bSavedUseSeparateBrakingFriction;
 		Movement->SetDesiredStanceFromMove(SavedStance);
 		Movement->RagdollMode.Input = SavedRagdollInput;
+	}
+
+	virtual void CombineWith(const FSavedMove_Character* OldMove, ACharacter* Character,
+		APlayerController* PC, const FVector& OldStartLocation) override
+	{
+		FSavedMove_Character::CombineWith(OldMove, Character, PC, OldStartLocation);
+		const FSavedMove_IMG& PreviousMove = static_cast<const FSavedMove_IMG&>(*OldMove);
+		UIMGCharacterMovementComponent* Movement = CastChecked<UIMGCharacterMovementComponent>(Character->GetCharacterMovement());
+		if (bSavedHasMovementRequest && SavedMovementRequestGeneration == Movement->MovementRequestRuntime.Generation
+			&& Movement->HasMovementRequestProvider())
+		{
+			SavedMovementContext.SimulationState = PreviousMove.SavedMovementContext.SimulationState;
+			Movement->MovementRequestRuntime.Context.SimulationState = SavedMovementContext.SimulationState;
+		}
 	}
 
 	virtual void PostUpdate(ACharacter* Character, EPostUpdateMode PostUpdateMode) override
@@ -542,12 +564,15 @@ FNetworkPredictionData_Client* UIMGCharacterMovementComponent::GetPredictionData
 bool UIMGCharacterMovementComponent::RegisterMovementRequestProvider(
 	UObject* Source,
 	FMovementRequestCapture Capture,
-	FMovementRequestApply Apply)
+	FMovementRequestApply Apply,
+	FMovementSimulationUpdate SimulationUpdate)
 {
-	if (!IsValid(Source) || Capture.GetUObject() != Source || Apply.GetUObject() != Source)
+	if (!IsValid(Source) || Capture.GetUObject() != Source || Apply.GetUObject() != Source
+		|| SimulationUpdate.GetUObject() != Source)
 	{
-		UE_LOG(LogIMGMovementNet, Error, TEXT("%s: Invalid movement request provider. Source=%s CaptureOwner=%s ApplyOwner=%s"),
-			*GetPathName(), *GetPathNameSafe(Source), *GetPathNameSafe(Capture.GetUObject()), *GetPathNameSafe(Apply.GetUObject()));
+		UE_LOG(LogIMGMovementNet, Error, TEXT("%s: Invalid movement request provider. Source=%s CaptureOwner=%s ApplyOwner=%s SimulationOwner=%s"),
+			*GetPathName(), *GetPathNameSafe(Source), *GetPathNameSafe(Capture.GetUObject()), *GetPathNameSafe(Apply.GetUObject()),
+			*GetPathNameSafe(SimulationUpdate.GetUObject()));
 		return false;
 	}
 
@@ -576,6 +601,7 @@ bool UIMGCharacterMovementComponent::RegisterMovementRequestProvider(
 	MovementRequestRuntime.Source = Source;
 	MovementRequestRuntime.CaptureDelegate = MoveTemp(Capture);
 	MovementRequestRuntime.ApplyDelegate = MoveTemp(Apply);
+	MovementRequestRuntime.SimulationUpdateDelegate = MoveTemp(SimulationUpdate);
 	return true;
 }
 
@@ -589,6 +615,7 @@ void UIMGCharacterMovementComponent::UnregisterMovementRequestProvider(const UOb
 	MovementRequestRuntime.Source.Reset();
 	MovementRequestRuntime.CaptureDelegate.Unbind();
 	MovementRequestRuntime.ApplyDelegate.Unbind();
+	MovementRequestRuntime.SimulationUpdateDelegate.Unbind();
 }
 
 void UIMGCharacterMovementComponent::ResetMovementRequestHistory()
@@ -600,7 +627,28 @@ bool UIMGCharacterMovementComponent::HasMovementRequestProvider() const
 {
 	return MovementRequestRuntime.Source.IsValid()
 		&& MovementRequestRuntime.CaptureDelegate.IsBound()
-		&& MovementRequestRuntime.ApplyDelegate.IsBound();
+		&& MovementRequestRuntime.ApplyDelegate.IsBound()
+		&& MovementRequestRuntime.SimulationUpdateDelegate.IsBound();
+}
+
+void UIMGCharacterMovementComponent::UpdateMovementSimulation(float DeltaTime, bool bLanded)
+{
+	if (HasValidData() && IsRegistered() && IsActive()
+		&& CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy
+		&& MovementRequestRuntime.bHasRequest && HasMovementRequestProvider()
+		&& MovementRequestRuntime.Context.IsValid() && FMath::IsFinite(DeltaTime) && DeltaTime >= 0.f)
+	{
+		MovementRequestRuntime.SimulationUpdateDelegate.Execute(MovementRequestRuntime.Context, DeltaTime, bLanded);
+	}
+}
+
+void UIMGCharacterMovementComponent::CopyMovementSimulationState(const UObject* Source, FMovementSimulationContext& Context) const
+{
+	if (IsMovementRequestProvider(Source) && MovementRequestRuntime.Context.IsValid()
+		&& MovementRequestRuntime.Context.SimulationState.Num() == Context.SimulationState.Num())
+	{
+		Context.SimulationState = MovementRequestRuntime.Context.SimulationState;
+	}
 }
 
 bool UIMGCharacterMovementComponent::ApplyMovementRequest(const FVector& Input)
@@ -641,6 +689,7 @@ bool UIMGCharacterMovementComponent::CaptureMovementRequestContext(bool bCapture
 	}
 
 	ResolveMovementContext(Context);
+	CopyMovementSimulationState(MovementRequestRuntime.Source.Get(), Context);
 	MovementRequestRuntime.Context = MoveTemp(Context);
 	if (bCaptureRequest)
 	{
@@ -713,8 +762,12 @@ void UIMGCharacterMovementComponent::ApplyMovementRequestForSimulation()
 
 void UIMGCharacterMovementComponent::PerformMovement(float DeltaSeconds)
 {
+	TGuardValue<float> SimulationTimeScope(MovementRequestRuntime.SimulationTimeRemaining,
+		FMath::IsFinite(DeltaSeconds) ? FMath::Max(0.f, DeltaSeconds) : 0.f);
 	ApplyMovementRequestForSimulation();
 	Super::PerformMovement(DeltaSeconds);
+	// Commit time once per move: walking may stop early or retry CalcVelocity during collision handling.
+	UpdateMovementSimulation(MovementRequestRuntime.SimulationTimeRemaining);
 }
 
 bool UIMGCharacterMovementComponent::ForcePositionUpdate(float DeltaTime)
@@ -942,7 +995,7 @@ bool UIMGCharacterMovementComponent::ClientUpdatePositionAfterServerUpdate()
 	const FVector SavedRequestInput = MovementRequestRuntime.RequestInput;
 	const uint8 SavedInputMagnitude = MovementRequestRuntime.InputMagnitude;
 	const bool bSavedHasRequestInput = MovementRequestRuntime.bHasRequestInput;
-	const FMovementSimulationContext SavedContext = MovementRequestRuntime.Context;
+	FMovementSimulationContext SavedContext = MovementRequestRuntime.Context;
 	// Replay consumes historical parameters; the next live move keeps this frame's configuration.
 	const FCharacterMovementParameters SavedParameters = FCharacterMovementParameters::Capture(*this);
 	const float SavedBrakingFriction = BrakingFriction;
@@ -960,8 +1013,10 @@ bool UIMGCharacterMovementComponent::ClientUpdatePositionAfterServerUpdate()
 		MovementRequestRuntime.RequestInput = SavedRequestInput;
 		MovementRequestRuntime.InputMagnitude = SavedInputMagnitude;
 		MovementRequestRuntime.bHasRequestInput = bSavedHasRequestInput;
-		MovementRequestRuntime.Context = SavedContext;
+		SavedContext.SimulationState = MoveTemp(MovementRequestRuntime.Context.SimulationState);
+		MovementRequestRuntime.Context = MoveTemp(SavedContext);
 		SavedParameters.Apply(*this, HasMovementRequestProvider());
+		UpdateMovementSimulation(0.f);
 	}
 	BrakingFriction = SavedBrakingFriction;
 	BrakingFrictionFactor = SavedBrakingFrictionFactor;
@@ -1006,7 +1061,8 @@ void UIMGCharacterMovementComponent::HandleMoveResponse_MovementContext(
 	if (!IMGMove.bSavedHasMovementRequest
 		|| IMGMove.SavedMovementRequestGeneration != MovementRequestRuntime.Generation
 		|| IMGMove.SavedMovementContext.Revision != Response.MovementContext.Revision
-		|| IMGMove.SavedMovementContext.Parameters.Num() != Response.MovementContext.Parameters.Num())
+		|| IMGMove.SavedMovementContext.Parameters.Num() != Response.MovementContext.Parameters.Num()
+		|| IMGMove.SavedMovementContext.SimulationState.Num() != Response.MovementContext.SimulationState.Num())
 	{
 		return;
 	}
@@ -1018,6 +1074,11 @@ void UIMGCharacterMovementComponent::HandleMoveResponse_MovementContext(
 		MovementRequestRuntime.AuthorityContext.Parameters[Index].Revision = IMGMove.SavedMovementContext.Parameters[Index].Revision;
 	}
 	MovementRequestRuntime.AuthorityContextGeneration = MovementRequestRuntime.Generation;
+	if (Response.IsCorrection())
+	{
+		// A good-move ACK describes the past and must never rewind the live simulated state.
+		MovementRequestRuntime.Context.SimulationState = Response.MovementContext.SimulationState;
+	}
 
 	if (GetMovementNetDiagnosticsLevel() >= 1
 		&& !IMGMove.SavedMovementContext.HasSameParameters(MovementRequestRuntime.AuthorityContext))
@@ -1182,6 +1243,38 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 	}
 
 	HandleMoveResponse_Ragdoll(Response, bAcceptedResponse, ClientData);
+}
+
+bool UIMGCharacterMovementComponent::ServerExceedsAllowablePositionError(
+	float ClientTimeStamp,
+	float DeltaTime,
+	const FVector& Accel,
+	const FVector& ClientWorldLocation,
+	const FVector& RelativeClientLocation,
+	FMovementBaseInterfaceData* ClientMovementBaseInterfaceData,
+	FName ClientBaseBoneName,
+	uint8 ClientMovementMode)
+{
+	if (HasValidData()
+		&& MovementRequestRuntime.bContextApplied
+		&& MovementRequestRuntime.ContextTimeStamp == ClientTimeStamp
+		&& (IsMovingOnGround() || IsFalling())
+		&& PackNetworkMovementMode() == ClientMovementMode
+		&& ActiveRagdollState.Phase == EIMGRagdollPhase::Inactive
+		&& !HasAnimRootMotion() && !HasRootMotionSources() && !CharacterOwner->IsPlayingRootMotion()
+		&& !UpdatedComponent->IsSimulatingPhysics()
+		&& !MovementBaseUtility::IsDynamicBase(GetMovementBaseInterfaceData())
+		&& !MovementBaseUtility::IsDynamicBase(ClientMovementBaseInterfaceData)
+		&& (UpdatedComponent->GetComponentLocation() - ClientWorldLocation).SizeSquared()
+			<= FMath::Square(IMGMovementNet::LocomotionPositionErrorTolerance))
+	{
+		// Only tolerate small ordinary-movement drift; forced context corrections bypass this check.
+		return false;
+	}
+
+	return Super::ServerExceedsAllowablePositionError(
+		ClientTimeStamp, DeltaTime, Accel, ClientWorldLocation, RelativeClientLocation,
+		ClientMovementBaseInterfaceData, ClientBaseBoneName, ClientMovementMode);
 }
 
 void UIMGCharacterMovementComponent::ServerMoveHandleClientError(

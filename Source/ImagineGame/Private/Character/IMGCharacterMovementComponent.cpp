@@ -188,6 +188,8 @@ void UIMGCharacterMovementComponent::CalcVelocity(float DeltaTime, float Frictio
 	const float SpeedLimit = GetMaxSpeed();
 	const float AnalogBefore = GetAnalogInputModifier();
 	const FVector InputAcceleration = GetCurrentAcceleration();
+	const float StateBefore = MovementRequestRuntime.Context.SimulationState.IsEmpty()
+		? 0.f : MovementRequestRuntime.Context.SimulationState[0];
 
 	Super::CalcVelocity(DeltaTime, Friction, bFluid, BrakingDeceleration);
 	if (!HasValidData())
@@ -196,7 +198,7 @@ void UIMGCharacterMovementComponent::CalcVelocity(float DeltaTime, float Frictio
 	}
 
 	UE_LOG(LogIMGMovementNet, Log,
-		TEXT("[VelocityStep] Actor=%s Role=%d Stage=%s Move=%.6f Dt=%.6f Mode=%u Request=%u HasRequest=%d Context=%u ContextHash=%u MaxSpeed=%.3f MaxAccel=%.3f Analog=%.6f->%.6f Friction=%.3f Brake=%.3f BrakeFriction=%.3f BrakeFactor=%.3f SeparateBrake=%d Accel=%s Velocity=%s->%s AnimRootMotion=%d"),
+		TEXT("[VelocityStep] Actor=%s Role=%d Stage=%s Move=%.6f Dt=%.6f Mode=%u Request=%u HasRequest=%d Context=%u ContextHash=%u MaxSpeed=%.3f MaxAccel=%.3f Analog=%.6f->%.6f Friction=%.3f Brake=%.3f BrakeFriction=%.3f BrakeFactor=%.3f SeparateBrake=%d Accel=%s Velocity=%s->%s AnimRootMotion=%d State0=%.6f"),
 		*GetPathNameSafe(CharacterOwner.Get()),
 		static_cast<int32>(CharacterOwner->GetLocalRole()),
 		CharacterOwner->bClientUpdating ? TEXT("Replay") : (CharacterOwner->HasAuthority() ? TEXT("Authority") : TEXT("Predict")),
@@ -219,7 +221,15 @@ void UIMGCharacterMovementComponent::CalcVelocity(float DeltaTime, float Frictio
 		*InputAcceleration.ToCompactString(),
 		*Before.ToCompactString(),
 		*Velocity.ToCompactString(),
-		HasAnimRootMotion());
+		HasAnimRootMotion(), StateBefore);
+}
+
+void UIMGCharacterMovementComponent::ProcessLanded(const FHitResult& Hit, float remainingTime, int32 Iterations)
+{
+	// ACharacter suppresses repeated Landed notifications during replay; simulation must see every landing.
+	MovementRequestRuntime.SimulationTimeRemaining = FMath::IsFinite(remainingTime) ? FMath::Max(0.f, remainingTime) : 0.f;
+	UpdateMovementSimulation(0.f, true);
+	Super::ProcessLanded(Hit, remainingTime, Iterations);
 }
 
 void UIMGCharacterMovementComponent::TickCharacterPose(float DeltaTime)
@@ -342,6 +352,7 @@ void UIMGCharacterMovementComponent::OnMovementModeChanged(EMovementMode Previou
 	}
 
 	Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
+	UpdateMovementSimulation(0.f);
 	if (!HasValidData())
 	{
 		return;

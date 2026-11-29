@@ -2,7 +2,6 @@
 
 #include "Character/IMGLocomotionComponent.h"
 #include "Camera/IMGCameraShake.h"
-#include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
 #include "UObject/SoftObjectPtr.h"
 #include "IMGHeroLocomotionComponent.generated.h"
@@ -98,6 +97,7 @@ protected:
 	virtual void OnLocomotionUnavailableNative() override;
 	virtual uint8 GetMovementRequest() const override { return CurrentRequest; }
 	virtual void ExtendMovementContext(FMovementSimulationContext& Context) const override;
+	virtual void UpdateMovementSimulation(FMovementSimulationContext& Context, float DeltaTime, bool bLanded) override;
 	virtual bool CalculateMovementParameters(uint8 Request, const FMovementSimulationContext& Context,
 		const FVector& Input, bool bReplay, FCharacterMovementParameters& OutParameters) override;
 
@@ -105,7 +105,6 @@ private:
 	void ReleaseBindings();
 	void HandleIntentTagChanged(FGameplayTag Tag, int32 NewCount);
 	void RefreshRequestFromTags();
-	void ClearLandingBraking();
 	float GetDirectionMap(bool bControllerFacing) const;
 	float GetDirectionScale(const FVector& Scales, float Map) const;
 	UIMGCameraComponent* GetRunningCameraShakeCamera() const;
@@ -123,7 +122,6 @@ private:
 	TWeakObjectPtr<UIMGAbilitySystemComponent> BoundASC;
 	TMap<FGameplayTag, FDelegateHandle> IntentTagHandles;
 	uint8 CurrentRequest = 0;
-	FTimerHandle LandingTimer;
 
 	TWeakObjectPtr<UIMGCameraComponent> RunningShakeCamera;
 	TWeakObjectPtr<UIMGCameraShakeInstance> RunningShakeInstance;

@@ -55,6 +55,7 @@ protected:
 	UE_API virtual void UpdateLocomotionPreCMC_Implementation(float DeltaTime) override;
 	virtual uint8 GetMovementRequest() const { return 0; }
 	virtual void ExtendMovementContext(FMovementSimulationContext& Context) const {}
+	virtual void UpdateMovementSimulation(FMovementSimulationContext& Context, float DeltaTime, bool bLanded) {}
 	UE_API virtual bool CalculateMovementParameters(uint8 Request, const FMovementSimulationContext& Context,
 		const FVector& Input, bool bReplay, FCharacterMovementParameters& OutParameters);
 	UE_API UIMGCharacterMovementComponent* GetBoundMovement() const;
@@ -99,6 +100,7 @@ private:
 	void AdvanceMovementContextRevision();
 	bool CaptureMovementRequest(uint8& OutRequest, FMovementSimulationContext& OutContext);
 	bool ApplyMovementRequest(uint8 Request, const FMovementSimulationContext& Context, const FVector& Input, bool bReplay);
+	void HandleMovementSimulationUpdate(FMovementSimulationContext& Context, float DeltaTime, bool bLanded);
 	UFUNCTION()
 	void HandleGameplayReady(const FActorInitStateChangedParams& Params);
 	UFUNCTION()

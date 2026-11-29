@@ -8,7 +8,6 @@
 #include "IMGGameplayTags.h"
 #include "IMGLogChannels.h"
 #include "Math/RotationMatrix.h"
-#include "TimerManager.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGHeroLocomotionComponent)
 
@@ -19,6 +18,10 @@ namespace HeroMovement
 	constexpr uint8 Aim = 1 << 2;
 	constexpr uint8 Strafe = 1 << 3;
 	constexpr uint8 Mask = Sprint | Walk | Aim | Strafe;
+	constexpr int32 LandingTimeRemainingState = 0;
+	constexpr int32 SimulationStateCount = 1;
+	constexpr float LandingBrakingDuration = 0.3f;
+	constexpr float LandingBrakingMultiplier = 2.5f;
 }
 
 void UIMGHeroLocomotionComponent::BeginPlay()
@@ -76,7 +79,6 @@ void UIMGHeroLocomotionComponent::ReleaseBindings()
 		Character->OnCharacterMovementUpdated.RemoveDynamic(this, &ThisClass::HandleRunningCameraShakeMovementUpdated);
 	}
 	CurrentRequest = 0;
-	if (UWorld* World = GetWorld()) { World->GetTimerManager().ClearTimer(LandingTimer); }
 	bJustLanded = false;
 	LandVelocity = FVector::ZeroVector;
 	Gait = EGait::Run;
@@ -108,15 +110,46 @@ void UIMGHeroLocomotionComponent::RefreshRequestFromTags()
 
 void UIMGHeroLocomotionComponent::ExtendMovementContext(FMovementSimulationContext& Context) const
 {
-	Context.Parameters.SetNum(LocomotionParameterCount + 1);
-	Context.Parameters[LocomotionParameterCount].Value = bJustLanded ? 1.f : 0.f;
+	Context.SimulationState.Init(0.f, HeroMovement::SimulationStateCount);
+}
+
+void UIMGHeroLocomotionComponent::UpdateMovementSimulation(FMovementSimulationContext& Context, float DeltaTime, bool bLanded)
+{
+	const UIMGCharacterMovementComponent* Movement = GetBoundMovement();
+	if (!Movement || Context.SimulationState.Num() != HeroMovement::SimulationStateCount)
+	{
+		return;
+	}
+	float& TimeRemaining = Context.SimulationState[HeroMovement::LandingTimeRemainingState];
+	if (Movement->IsRagdollMovementMode() || Movement->IsRagdollRecovering()
+		|| Movement->HasAnimRootMotion() || Movement->HasRootMotionSources() || GetIMGCharacter()->IsPlayingRootMotion())
+	{
+		TimeRemaining = 0.f;
+	}
+	else if (bLanded)
+	{
+		TimeRemaining = HeroMovement::LandingBrakingDuration;
+	}
+	else
+	{
+		TimeRemaining = Movement->IsMovingOnGround() ? FMath::Max(0.f, TimeRemaining - DeltaTime) : 0.f;
+		if (TimeRemaining <= UE_KINDA_SMALL_NUMBER)
+		{
+			TimeRemaining = 0.f;
+		}
+	}
+	if (!GetIMGCharacter()->bClientUpdating)
+	{
+		bJustLanded = TimeRemaining > 0.f;
+	}
 }
 
 bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, const FMovementSimulationContext& Context,
 	const FVector& Input, bool bReplay, FCharacterMovementParameters& OutParameters)
 {
 	UIMGCharacterMovementComponent* Movement = GetBoundMovement();
-	if (!Movement || Context.Parameters.Num() != LocomotionParameterCount + 1
+	if (!Movement || Context.Parameters.Num() != LocomotionParameterCount
+		|| Context.SimulationState.Num() != HeroMovement::SimulationStateCount
 		|| !Super::CalculateMovementParameters(Request, Context, Input, bReplay, OutParameters)) { return false; }
 	Request &= HeroMovement::Mask;
 	FCharacterInputState InputState;
@@ -146,11 +179,13 @@ bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, con
 		: (MoveGait == EGait::Walk ? 0.5f : 1.f);
 	OutParameters.MaxAcceleration *= AccelerationScale;
 	OutParameters.GroundFriction *= FrictionScale;
-	OutParameters.BrakingDecelerationWalking *= Context.Parameters[LocomotionParameterCount].Value > 0.f ? 2.5f : 1.f;
+	const bool bLandingBraking = Context.SimulationState[HeroMovement::LandingTimeRemainingState] > 0.f;
+	OutParameters.BrakingDecelerationWalking *= bLandingBraking ? HeroMovement::LandingBrakingMultiplier : 1.f;
 	if (!bReplay)
 	{
 		Gait = MoveGait;
 		CharacterInputState = InputState;
+		bJustLanded = bLandingBraking;
 	}
 	return true;
 }
@@ -175,15 +210,8 @@ void UIMGHeroLocomotionComponent::HandleLanded(const FHitResult&)
 {
 	if (const UIMGCharacterMovementComponent* Movement = GetBoundMovement(); Movement && IsLocomotionReady() && !GetIMGCharacter()->bClientUpdating)
 	{
-		bJustLanded = true;
 		LandVelocity = Movement->Velocity;
-		GetWorld()->GetTimerManager().SetTimer(LandingTimer, this, &ThisClass::ClearLandingBraking, 0.3f, false);
 	}
-}
-
-void UIMGHeroLocomotionComponent::ClearLandingBraking()
-{
-	bJustLanded = false;
 }
 
 float UIMGHeroLocomotionComponent::CalculateBrakingFriction() const

@@ -21,6 +21,7 @@ struct FFrame;
 
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FMovementRequestCapture, uint8&, FMovementSimulationContext&);
 DECLARE_DELEGATE_RetVal_FourParams(bool, FMovementRequestApply, uint8, const FMovementSimulationContext&, const FVector&, bool);
+DECLARE_DELEGATE_ThreeParams(FMovementSimulationUpdate, FMovementSimulationContext&, float, bool /* bLanded */);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FIMGRagdollMovementEvent);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FIMGRagdollCapsuleCorrection, int32 /* Session */, const FVector& /* PostReplayDelta */);
@@ -152,6 +153,7 @@ struct FIMGMovementRequestRuntime
 	TWeakObjectPtr<UObject> Source;
 	FMovementRequestCapture CaptureDelegate;
 	FMovementRequestApply ApplyDelegate;
+	FMovementSimulationUpdate SimulationUpdateDelegate;
 	uint32 Generation = 0;
 	uint8 Request = 0;
 	bool bHasRequest = false;
@@ -164,6 +166,7 @@ struct FIMGMovementRequestRuntime
 	bool bContextApplied = false;
 	uint32 ParameterHash = 0;
 	float ContextTimeStamp = 0.f;
+	float SimulationTimeRemaining = 0.f;
 	FMovementSimulationContext AdjustmentContext;
 	uint32 AdjustmentGeneration = 0;
 	float AdjustmentTimeStamp = 0.f;
@@ -243,10 +246,12 @@ public:
 
 	//~ Locomotion Request Provider
 	/** One weak UObject provider; movement records opaque rule inputs and returns timestamp-matched authority context. */
-	UE_API bool RegisterMovementRequestProvider(UObject* Source, FMovementRequestCapture Capture, FMovementRequestApply Apply);
+	UE_API bool RegisterMovementRequestProvider(UObject* Source, FMovementRequestCapture Capture,
+		FMovementRequestApply Apply, FMovementSimulationUpdate SimulationUpdate);
 	UE_API void UnregisterMovementRequestProvider(const UObject* Source);
 	bool IsMovementRequestProvider(const UObject* Source) const { return Source && MovementRequestRuntime.Source.Get() == Source; }
 	UE_API bool HasMovementRequestProvider() const;
+	UE_API void CopyMovementSimulationState(const UObject* Source, FMovementSimulationContext& Context) const;
 
 	//~ Core Movement & UMovementComponent Overrides
 	UE_API virtual void ControlledCharacterMove(const FVector& InputVector, float DeltaSeconds) override;
@@ -262,6 +267,7 @@ public:
 	UE_API void FinalizeAutonomousMeshSmoothing();
 	UE_API virtual float GetMaxSpeed() const override;
 	UE_API virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
+	UE_API virtual void ProcessLanded(const FHitResult& Hit, float remainingTime, int32 Iterations) override;
 	UE_API virtual void Crouch(bool bClientSimulation = false) override;
 	UE_API virtual void UnCrouch(bool bClientSimulation = false) override;
 	UE_API virtual void UpdateCharacterStateBeforeMovement(float DeltaSeconds) override;
@@ -282,6 +288,16 @@ public:
 		float ClientTimeStamp,
 		float DeltaTime,
 		const FVector& Accel,
+		const FVector& RelativeClientLocation,
+		FMovementBaseInterfaceData* ClientMovementBaseInterfaceData,
+		FName ClientBaseBoneName,
+		uint8 ClientMovementMode) override;
+	using Super::ServerExceedsAllowablePositionError;
+	UE_API virtual bool ServerExceedsAllowablePositionError(
+		float ClientTimeStamp,
+		float DeltaTime,
+		const FVector& Accel,
+		const FVector& ClientWorldLocation,
 		const FVector& RelativeClientLocation,
 		FMovementBaseInterfaceData* ClientMovementBaseInterfaceData,
 		FName ClientBaseBoneName,
@@ -421,6 +437,7 @@ protected:
 
 	//~ Movement Request internals
 	bool ApplyMovementRequest(const FVector& Input);
+	void UpdateMovementSimulation(float DeltaTime, bool bLanded = false);
 	bool CaptureMovementRequestContext(bool bCaptureRequest = true);
 	void ResolveMovementContext(FMovementSimulationContext& Context) const;
 	void ResetMovementRequestHistory();

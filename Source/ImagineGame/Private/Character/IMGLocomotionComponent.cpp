@@ -421,7 +421,8 @@ void UIMGLocomotionComponent::InitializeMovementConnection()
 	const FCharacterMovementParameters PreviousParameters = FCharacterMovementParameters::Capture(*Movement);
 	if (!Movement->RegisterMovementRequestProvider(this,
 		FMovementRequestCapture::CreateUObject(this, &ThisClass::CaptureMovementRequest),
-		FMovementRequestApply::CreateUObject(this, &ThisClass::ApplyMovementRequest)))
+		FMovementRequestApply::CreateUObject(this, &ThisClass::ApplyMovementRequest),
+		FMovementSimulationUpdate::CreateUObject(this, &ThisClass::HandleMovementSimulationUpdate)))
 	{
 		return;
 	}
@@ -483,6 +484,7 @@ bool UIMGLocomotionComponent::CaptureMovementRequest(uint8& OutRequest, FMovemen
 		}
 		PendingMovementContext.Parameters = MoveTemp(Candidate.Parameters);
 	}
+	PendingMovementContext.SimulationState = MoveTemp(Candidate.SimulationState);
 	OutRequest = GetMovementRequest();
 	OutContext = PendingMovementContext;
 	const bool bContextValid = OutContext.IsValid();
@@ -498,6 +500,14 @@ bool UIMGLocomotionComponent::CaptureMovementRequest(uint8& OutRequest, FMovemen
 			InvalidValueIndex != INDEX_NONE ? OutContext.Parameters[InvalidValueIndex].Value : 0.f);
 	}
 	return bContextValid;
+}
+
+void UIMGLocomotionComponent::HandleMovementSimulationUpdate(FMovementSimulationContext& Context, float DeltaTime, bool bLanded)
+{
+	if (IsLocomotionReady())
+	{
+		UpdateMovementSimulation(Context, DeltaTime, bLanded);
+	}
 }
 
 bool UIMGLocomotionComponent::ApplyMovementRequest(uint8 Request, const FMovementSimulationContext& Context,
@@ -552,6 +562,7 @@ void UIMGLocomotionComponent::UpdateLocomotionPreCMC_Implementation(float DeltaT
 	{
 		if (const UIMGCharacterMovementComponent* Movement = GetBoundMovement(); Movement && IsLocomotionReady())
 		{
+			Movement->CopyMovementSimulationState(this, Context);
 			const AIMGCharacter* Character = GetIMGCharacter();
 			const FVector Input = Character->IsLocallyControlled() ? Character->GetPendingMovementInputVector()
 				: Movement->GetCurrentAcceleration();

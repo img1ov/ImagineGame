@@ -19,7 +19,8 @@ uint32 HashMovementScalar(uint32 Hash, T Value)
 
 bool FMovementSimulationContext::IsValid() const
 {
-	if (Revision == 0 || Parameters.IsEmpty() || Parameters.Num() > MaxParameters)
+	if (Revision == 0 || Parameters.IsEmpty() || Parameters.Num() > MaxParameters
+		|| SimulationState.Num() > MaxSimulationStateValues)
 	{
 		return false;
 	}
@@ -30,7 +31,10 @@ bool FMovementSimulationContext::IsValid() const
 			return false;
 		}
 	}
-	return true;
+	return !SimulationState.ContainsByPredicate([](float Value)
+	{
+		return !FMath::IsFinite(Value) || Value < 0.f;
+	});
 }
 
 bool FMovementSimulationContext::HasLocalRevisions() const
@@ -91,6 +95,22 @@ bool FMovementSimulationContext::Serialize(FArchive& Ar)
 	for (FMovementSimulationParameter& Parameter : Parameters)
 	{
 		Ar << Parameter.Value;
+	}
+	static_assert(MaxSimulationStateValues < (1u << 3));
+	uint8 StateCount = static_cast<uint8>(SimulationState.Num());
+	Ar.SerializeBits(&StateCount, 3);
+	if (StateCount > MaxSimulationStateValues)
+	{
+		Ar.SetError();
+		return false;
+	}
+	if (Ar.IsLoading())
+	{
+		SimulationState.SetNum(StateCount);
+	}
+	for (float& Value : SimulationState)
+	{
+		Ar << Value;
 	}
 	if (!IsValid())
 	{
