@@ -381,17 +381,32 @@ void UIMGLocomotionComponent::HandleAttributeChanged(const FOnAttributeChangeDat
 		const bool bPreserveAuthorityInputs = GetOwner()->GetLocalRole() == ROLE_AutonomousProxy && !bLocalPrediction;
 		const FGameplayAttribute& Attribute = ChangeData.Attribute;
 		int32 Index = INDEX_NONE;
-		if (Attribute == UIMGLocomotionSet::GetWalkSpeedAttribute()) { Index = WalkSpeedParameter; }
-		else if (Attribute == UIMGLocomotionSet::GetRunSpeedAttribute()) { Index = RunSpeedParameter; }
-		else if (Attribute == UIMGLocomotionSet::GetSprintSpeedAttribute()) { Index = SprintSpeedParameter; }
-		else if (Attribute == UIMGLocomotionSet::GetCrouchSpeedAttribute()) { Index = CrouchSpeedParameter; }
+		if (Attribute == UIMGLocomotionSet::GetWalkSpeedAttribute())
+		{
+			Index = WalkSpeedParameter;
+		}
+		else if (Attribute == UIMGLocomotionSet::GetRunSpeedAttribute())
+		{
+			Index = RunSpeedParameter;
+		}
+		else if (Attribute == UIMGLocomotionSet::GetSprintSpeedAttribute())
+		{
+			Index = SprintSpeedParameter;
+		}
+		else if (Attribute == UIMGLocomotionSet::GetCrouchSpeedAttribute())
+		{
+			Index = CrouchSpeedParameter;
+		}
 		if (PendingMovementContext.Parameters.IsValidIndex(Index))
 		{
 			const float CurrentValue = Attribute.GetNumericValue(LocomotionSet.Get());
 			PendingMovementContext.Parameters[Index].Value = FMath::IsFinite(CurrentValue) ? FMath::Max(0.f, CurrentValue) : 0.f;
 			AdvanceMovementContextRevision();
 			// Replicated GAS values can lag a CMC response; only a fresh local prediction supersedes that authority input.
-			if (!bPreserveAuthorityInputs) { PendingMovementContext.Parameters[Index].Revision = PendingMovementContext.Revision; }
+			if (!bPreserveAuthorityInputs)
+			{
+				PendingMovementContext.Parameters[Index].Revision = PendingMovementContext.Revision;
+			}
 			OnLocomotionAttributeChanged(Attribute, ChangeData.OldValue, CurrentValue);
 		}
 	}
@@ -411,7 +426,10 @@ void UIMGLocomotionComponent::InitializeMovementContext()
 
 void UIMGLocomotionComponent::AdvanceMovementContextRevision()
 {
-	if (++MovementContextRevision == 0) { ++MovementContextRevision; }
+	if (++MovementContextRevision == 0)
+	{
+		++MovementContextRevision;
+	}
 	PendingMovementContext.Revision = MovementContextRevision;
 }
 
@@ -468,7 +486,10 @@ void UIMGLocomotionComponent::Deactivate()
 
 bool UIMGLocomotionComponent::CaptureMovementRequest(uint8& OutRequest, FMovementSimulationContext& OutContext)
 {
-	if (!IsLocomotionReady()) { return false; }
+	if (!IsLocomotionReady())
+	{
+		return false;
+	}
 	FMovementSimulationContext Candidate = PendingMovementContext;
 	ExtendMovementContext(Candidate);
 	if (!Candidate.HasSameParameters(PendingMovementContext))
@@ -515,7 +536,10 @@ bool UIMGLocomotionComponent::ApplyMovementRequest(uint8 Request, const FMovemen
 {
 	UIMGCharacterMovementComponent* Movement = BoundMovement.Get();
 	if (!Movement || !IsLocomotionReady() || !Context.IsValid()
-		|| Movement->IsRagdollMovementMode() || Movement->IsRagdollRecovering()) { return false; }
+		|| Movement->IsRagdollMovementMode() || Movement->IsRagdollRecovering())
+	{
+		return false;
+	}
 	FCharacterMovementParameters Parameters = OriginalMovementParameters;
 	const bool bCalculated = CalculateMovementParameters(Request, Context, Input, bReplay, Parameters);
 	if (!bCalculated || !Parameters.IsValid())
@@ -537,7 +561,10 @@ bool UIMGLocomotionComponent::ApplyMovementRequest(uint8 Request, const FMovemen
 		}
 		return false;
 	}
-	if (BoundMovement.Get() != Movement || !IsLocomotionReady()) { return false; }
+	if (BoundMovement.Get() != Movement || !IsLocomotionReady())
+	{
+		return false;
+	}
 	Parameters.Apply(*Movement);
 	return true;
 }
@@ -545,7 +572,10 @@ bool UIMGLocomotionComponent::ApplyMovementRequest(uint8 Request, const FMovemen
 bool UIMGLocomotionComponent::CalculateMovementParameters(uint8 Request, const FMovementSimulationContext& Context,
 	const FVector& Input, bool bReplay, FCharacterMovementParameters& OutParameters)
 {
-	if (Context.Parameters.Num() < LocomotionParameterCount) { return false; }
+	if (Context.Parameters.Num() < LocomotionParameterCount)
+	{
+		return false;
+	}
 	OutParameters.MaxWalkSpeed = Context.Parameters[RunSpeedParameter].Value;
 	OutParameters.MaxWalkSpeedCrouched = Context.Parameters[CrouchSpeedParameter].Value;
 	OutParameters.MaxAcceleration = BaseMaxAcceleration;

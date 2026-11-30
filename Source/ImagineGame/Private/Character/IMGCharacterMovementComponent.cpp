@@ -134,8 +134,17 @@ void UIMGCharacterMovementComponent::StartNewPhysics(float DeltaTime, int32 Iter
 		return;
 	}
 
-	// Re-evaluate the recorded request when remaining time crosses a takeoff/landing boundary.
-	ApplyMovementRequestForSimulation();
+	const bool bEntryUnchanged = Iterations == 0 && MovementRequestRuntime.bPhysicsEntryPrepared
+		&& MovementRequestRuntime.PreparedPhysicsMode == PackNetworkMovementMode()
+		&& MovementRequestRuntime.PreparedVelocity == Velocity
+		&& MovementRequestRuntime.PreparedAcceleration == Acceleration
+		&& MovementRequestRuntime.PreparedRotation == UpdatedComponent->GetComponentQuat();
+	MovementRequestRuntime.bPhysicsEntryPrepared = false;
+	// Forces, base motion and mode changes invalidate the entry result; velocity substeps still refresh rules.
+	if (!bEntryUnchanged)
+	{
+		ApplyMovementRequestForSimulation();
+	}
 	if (!HasValidData() || !IsRegistered() || !IsActive())
 	{
 		return;
@@ -321,7 +330,7 @@ void UIMGCharacterMovementComponent::OnMovementModeChanged(EMovementMode Previou
 		&& IsValid(EntryMesh) && EntryMesh->GetAttachParent() == UpdatedComponent;
 	const FTransform EntryMeshWorld = bPreserveEntryPose ? EntryMesh->GetComponentTransform() : FTransform::Identity;
 
-	if (!CharacterOwner->bClientUpdating && ((!IsMovingOnGround() && !IsFalling()) || IsRagdollRecovering()))
+	if (!CharacterOwner->bClientUpdating && ((!IsMovingOnGround() && !IsFalling() && !IsFlying()) || IsRagdollRecovering()))
 	{
 		ResetAutonomousMeshSmoothing();
 	}
@@ -360,17 +369,17 @@ void UIMGCharacterMovementComponent::OnMovementModeChanged(EMovementMode Previou
 	if (bPreserveEntryPose && IsValid(EntryMesh)
 		&& EntryMesh == CharacterOwner->GetMesh() && EntryMesh->GetAttachParent() == UpdatedComponent)
 	{
-		EntryMesh->SetWorldTransform(EntryMeshWorld, false, nullptr, ETeleportType::TeleportPhysics);
+		EntryMesh->SetWorldTransform(EntryMeshWorld, false, nullptr, ETeleportType::None);
 	}
 
 	if (!bWasTransitioning
 		&& CharacterOwner->HasAuthority()
-		&& ActiveRagdollState.Phase != EIMGRagdollPhase::Inactive
-		&& ((ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating && !IsRagdollMovementMode()
+		&& ActiveRagdollState.Phase != ERagdollPhase::Inactive
+		&& ((ActiveRagdollState.Phase == ERagdollPhase::Simulating && !IsRagdollMovementMode()
 			&& !RagdollRuntime.bAwaitingInitialInput)
 			|| (IsRagdollRecovering() && MovementMode != MOVE_Walking)))
 	{
-		FinishRagdollMovement(EIMGRagdollEndReason::MovementChanged, false);
+		FinishRagdollMovement(ERagdollEndReason::MovementChanged, false);
 	}
 
 	if (!HasValidData())
@@ -452,12 +461,12 @@ void UIMGCharacterMovementComponent::TeardownMovementSubsystems(bool bEndingPlay
 		}
 		if (GetOwner() && GetOwner()->HasAuthority())
 		{
-			FinishRagdollMovement(EIMGRagdollEndReason::Unavailable, false);
+			FinishRagdollMovement(ERagdollEndReason::Unavailable, false);
 		}
 	}
 	else
 	{
-		StopRagdollMovement(EIMGRagdollEndReason::Unavailable);
+		StopRagdollMovement(ERagdollEndReason::Unavailable);
 		if (IsRagdollMovementMode() && HasValidData())
 		{
 			SetMovementMode(MOVE_Falling);

@@ -7,9 +7,15 @@
 #include "IMGRagdollTypes.generated.h"
 
 class UAnimMontage;
+class AActor;
+
+namespace IMGRagdoll
+{
+	IMAGINEGAME_API double GetServerTime(const AActor* Actor);
+}
 
 UENUM(BlueprintType)
-enum class EIMGRagdollPhase : uint8
+enum class ERagdollPhase : uint8
 {
 	Inactive,
 	Simulating,
@@ -18,7 +24,109 @@ enum class EIMGRagdollPhase : uint8
 };
 
 UENUM(BlueprintType)
-enum class EIMGRagdollEndReason : uint8
+enum class ERagdollInjuryState : uint8
+{
+	None,
+	Limp,
+	Stunned,
+	HeadFace UMETA(DisplayName = "Head_Face"),
+	HeadBack UMETA(DisplayName = "Head_Back"),
+	BodyFront UMETA(DisplayName = "Body_Front"),
+	Groin
+};
+
+/** Local animation facts. Gameplay supplies roll intent and injury; these values do not drive movement. */
+USTRUCT(BlueprintType)
+struct IMAGINEGAME_API FRagdollAnimationProperties
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	int32 Session = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	ERagdollPhase Phase = ERagdollPhase::Inactive;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll", meta = (ForceUnits = "cm/s"))
+	float Speed = 0.f;
+
+	/** World velocity of PresentationSettings.VelocityBone (spine_05 by default); Speed is its 3D magnitude. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll", meta = (ForceUnits = "cm/s"))
+	FVector BoneVelocity = FVector::ZeroVector;
+
+	/** Mass-weighted center of valid skeletal rigid bodies, in local-world coordinates. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll", meta = (ForceUnits = "cm"))
+	FVector CenterOfMass = FVector::ZeroVector;
+
+	/** World COM displacement per second, excluding this executor's explicit body translations. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll", meta = (ForceUnits = "cm/s"))
+	FVector CenterOfMassVelocity = FVector::ZeroVector;
+
+	/** Local world clock of this PostPhysics sample; not a replicated/server timestamp. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll", meta = (ForceUnits = "s"))
+	double SampleTime = -1.0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	bool bHasCenterOfMass = false;
+
+	/** Requires two consecutive valid frames of the same body; false is not a stationary sample. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	bool bHasCenterOfMassVelocity = false;
+
+	/** End time of the first blocked prediction step; the horizon when no step hits (GASP semantics). */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll", meta = (ForceUnits = "s"))
+	float TimeToImpact = 0.f;
+
+	/** Normalized rolling intent, not an angle or angular velocity. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	float RollAmount = 0.f;
+
+	/** X = yaw, Y = pitch, in degrees relative to the prediction origin. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	FVector2D ImpactDirection = FVector2D::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	ERagdollInjuryState InjuryState = ERagdollInjuryState::None;
+
+	/** Valid BoneVelocity/Speed sample; independent of COM validity. False without an active physical velocity body. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	bool bHasBodyData = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	bool bHasPredictionData = false;
+
+	/** A valid prediction may run to its horizon without hitting anything. */
+	UPROPERTY(BlueprintReadOnly, Category = "Ragdoll")
+	bool bHasPredictedImpact = false;
+};
+
+USTRUCT(BlueprintType)
+struct IMAGINEGAME_API FRagdollPresentationSettings
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ragdoll")
+	FName VelocityBone = TEXT("spine_05");
+
+	/** Missing/None socket uses VelocityBone's frame; no socket is required on another skeleton. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ragdoll")
+	FName TraceOriginSocket = TEXT("RagdollTrace");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ragdoll", meta = (ClampMin = "0", ClampMax = "100", ForceUnits = "cm"))
+	float TraceRadius = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ragdoll", meta = (ClampMin = "0.01", ClampMax = "3", ForceUnits = "s"))
+	float PredictionTime = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ragdoll", meta = (ClampMin = "1", ClampMax = "30", ForceUnits = "Hz"))
+	float PredictionFrequency = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ragdoll")
+	TEnumAsByte<ECollisionChannel> TraceChannel = ECC_PhysicsBody;
+};
+
+UENUM(BlueprintType)
+enum class ERagdollEndReason : uint8
 {
 	Recovered,
 	Interrupted,
@@ -28,7 +136,7 @@ enum class EIMGRagdollEndReason : uint8
 };
 
 UENUM(BlueprintType)
-enum class EIMGRagdollIssue : uint8
+enum class ERagdollIssue : uint8
 {
 	None,
 	Unavailable,
@@ -48,7 +156,7 @@ enum class EIMGRagdollIssue : uint8
 };
 
 UENUM(BlueprintType)
-enum class EIMGRagdollBodyIssue : uint8
+enum class ERagdollBodyIssue : uint8
 {
 	None,
 	WaitingForBodyReference,
@@ -68,14 +176,14 @@ enum class EIMGRagdollBodyIssue : uint8
 	PhysicsControlResourceLost
 };
 
-inline bool IsWaitingRagdollBodyIssue(EIMGRagdollBodyIssue Issue)
+inline bool IsWaitingRagdollBodyIssue(ERagdollBodyIssue Issue)
 {
-	return Issue == EIMGRagdollBodyIssue::WaitingForBodyReference
-		|| Issue == EIMGRagdollBodyIssue::BodyNotReady;
+	return Issue == ERagdollBodyIssue::WaitingForBodyReference
+		|| Issue == ERagdollBodyIssue::BodyNotReady;
 }
 
 UENUM()
-enum class EIMGRagdollTargetStatus : uint8
+enum class ERagdollTargetStatus : uint8
 {
 	Missing,
 	Ready,
@@ -83,7 +191,7 @@ enum class EIMGRagdollTargetStatus : uint8
 };
 
 USTRUCT(BlueprintType)
-struct IMAGINEGAME_API FIMGRagdollSettings
+struct IMAGINEGAME_API FRagdollSettings
 {
 	GENERATED_BODY()
 
@@ -101,7 +209,7 @@ struct IMAGINEGAME_API FIMGRagdollSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Network", meta = (ClampMin = "0.01", ForceUnits = "s"))
 	float MaxTargetAge = 0.25f;
 
-	/** Admission-to-first-owner-move deadline; established input uses MaxTargetAge. */
+	/** Admission-to-first-owner-move deadline; established input uses GetNetworkReferenceMaxAge(). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Network", meta = (ClampMin = "0.01", ForceUnits = "s"))
 	float EntryInputTimeout = 2.0f;
 
@@ -128,11 +236,13 @@ struct IMAGINEGAME_API FIMGRagdollSettings
 	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
 	bool IsValid() const;
 	float GetEffectiveFloorClearance(float MaxFloorDist) const;
+	/** Network silence/reference budget, separate from local sample freshness; no additional wire fields. */
+	float GetNetworkReferenceMaxAge() const;
 };
 
 /** Input parameters for transitioning out of free ragdoll into an approved external movement mode. */
 USTRUCT(BlueprintType)
-struct IMAGINEGAME_API FIMGRagdollTransitionRequest
+struct IMAGINEGAME_API FRagdollTransitionRequest
 {
 	GENERATED_BODY()
 
@@ -157,7 +267,7 @@ struct IMAGINEGAME_API FIMGRagdollTransitionRequest
 
 /** Frozen local pose and spatial facts handed off to recovery or external-transition animation. */
 USTRUCT(BlueprintType)
-struct IMAGINEGAME_API FIMGRagdollPoseSnapshot
+struct IMAGINEGAME_API FRagdollPoseSnapshot
 {
 	GENERATED_BODY()
 
@@ -187,7 +297,7 @@ struct IMAGINEGAME_API FIMGRagdollPoseSnapshot
 
 /** A zero-origin body target, saved and replayed with the move that consumes it. */
 USTRUCT()
-struct IMAGINEGAME_API FIMGRagdollMovementInput
+struct IMAGINEGAME_API FRagdollMovementInput
 {
 	GENERATED_BODY()
 
@@ -211,12 +321,12 @@ struct IMAGINEGAME_API FIMGRagdollMovementInput
 	bool bFaceUp = false;
 
 	UPROPERTY()
-	EIMGRagdollTargetStatus Status = EIMGRagdollTargetStatus::Missing;
+	ERagdollTargetStatus Status = ERagdollTargetStatus::Missing;
 
 	bool IsValid() const
 	{
 		return Session != 0
-			&& Status == EIMGRagdollTargetStatus::Ready
+			&& Status == ERagdollTargetStatus::Ready
 			&& !FVector(PelvisLocation).ContainsNaN()
 			&& !FVector(PelvisVelocity).ContainsNaN()
 			&& FMath::IsFinite(CapsuleHeightOffset);
@@ -226,14 +336,14 @@ struct IMAGINEGAME_API FIMGRagdollMovementInput
 };
 
 template <>
-struct TStructOpsTypeTraits<FIMGRagdollMovementInput> : TStructOpsTypeTraitsBase2<FIMGRagdollMovementInput>
+struct TStructOpsTypeTraits<FRagdollMovementInput> : TStructOpsTypeTraitsBase2<FRagdollMovementInput>
 {
 	enum { WithNetSerializer = true };
 };
 
 /** Accepted movement anchor for body presentation. Wire positions use zero origin; the CMC getter returns local-world positions. */
 USTRUCT(BlueprintType)
-struct IMAGINEGAME_API FIMGRagdollBodyReference
+struct IMAGINEGAME_API FRagdollBodyReference
 {
 	GENERATED_BODY()
 
@@ -270,26 +380,26 @@ struct IMAGINEGAME_API FIMGRagdollBodyReference
 	bool bFaceUp = false;
 
 	UPROPERTY(BlueprintReadOnly)
-	EIMGRagdollIssue Issue = EIMGRagdollIssue::MissingTarget;
+	ERagdollIssue Issue = ERagdollIssue::MissingTarget;
 
 	bool IsValid() const;
 	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
 };
 
 template <>
-struct TStructOpsTypeTraits<FIMGRagdollBodyReference> : TStructOpsTypeTraitsBase2<FIMGRagdollBodyReference>
+struct TStructOpsTypeTraits<FRagdollBodyReference> : TStructOpsTypeTraitsBase2<FRagdollBodyReference>
 {
 	enum { WithNetSerializer = true };
 };
 
 /** Ordered movement contract; capsule transforms continue to use CMC replication. */
 USTRUCT()
-struct IMAGINEGAME_API FIMGRagdollRepState
+struct IMAGINEGAME_API FRagdollRepState
 {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	FIMGRagdollSettings Settings;
+	FRagdollSettings Settings;
 
 	UPROPERTY()
 	uint16 Revision = 0;
@@ -298,10 +408,10 @@ struct IMAGINEGAME_API FIMGRagdollRepState
 	uint16 Session = 0;
 
 	UPROPERTY()
-	EIMGRagdollPhase Phase = EIMGRagdollPhase::Inactive;
+	ERagdollPhase Phase = ERagdollPhase::Inactive;
 
 	UPROPERTY()
-	EIMGRagdollEndReason EndReason = EIMGRagdollEndReason::Recovered;
+	ERagdollEndReason EndReason = ERagdollEndReason::Recovered;
 
 	UPROPERTY()
 	FVector_NetQuantize100 AnchorLocation = FVector::ZeroVector;
@@ -344,14 +454,14 @@ struct IMAGINEGAME_API FIMGRagdollRepState
 };
 
 template <>
-struct TStructOpsTypeTraits<FIMGRagdollRepState> : TStructOpsTypeTraitsBase2<FIMGRagdollRepState>
+struct TStructOpsTypeTraits<FRagdollRepState> : TStructOpsTypeTraitsBase2<FRagdollRepState>
 {
 	enum { WithNetSerializer = true };
 };
 
-/** Asset choice only; placement is rebuilt from accepted body facts by the authority. */
+/** Selection output; authority rebuilds placement from accepted body facts and validates the matching offset. */
 USTRUCT(BlueprintType)
-struct IMAGINEGAME_API FIMGRagdollRecoverySelection
+struct IMAGINEGAME_API FRagdollRecoverySelection
 {
 	GENERATED_BODY()
 
@@ -362,36 +472,15 @@ struct IMAGINEGAME_API FIMGRagdollRecoverySelection
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recovery")
 	float PlayRate = 1.f;
 
+	/** Matched follow point in unit-scale capsule space. Authority rechecks its bounds and placement geometry. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recovery")
+	FVector BodyLocalOffset = FVector::ZeroVector;
+
 	bool GetPlaybackPosition(double ElapsedSeconds, float& OutPosition, float& OutRemainingSeconds) const;
 };
 
-/** Shared asset/matching contract used for local choice, server admission and simulated montage classification. */
 USTRUCT(BlueprintType)
-struct IMAGINEGAME_API FIMGRagdollRecoveryAnimation
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recovery")
-	TObjectPtr<UAnimMontage> Montage = nullptr;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recovery")
-	bool bFaceUp = false;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recovery", meta = (ClampMin = "0"))
-	float MinStartTime = 0.f;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recovery", meta = (ClampMin = "0"))
-	float MaxStartTime = 0.f;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recovery", meta = (ClampMin = "0.01"))
-	float MinPlayRate = 0.5f;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recovery", meta = (ClampMin = "0.01"))
-	float MaxPlayRate = 2.f;
-	/** Matched follow point relative to the entry capsule. Clients cannot override this offset. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recovery")
-	FVector BodyLocalOffset = FVector::ZeroVector;
-
-	bool Allows(const FIMGRagdollRecoverySelection& Selection, bool bInFaceUp) const;
-};
-
-USTRUCT(BlueprintType)
-struct IMAGINEGAME_API FIMGRagdollRecoveryContext
+struct IMAGINEGAME_API FRagdollRecoveryContext
 {
 	GENERATED_BODY()
 
@@ -401,17 +490,24 @@ struct IMAGINEGAME_API FIMGRagdollRecoveryContext
 	bool bFaceUp = false;
 	UPROPERTY(BlueprintReadOnly, Category = "Recovery")
 	FTransform Placement = FTransform::Identity;
+	/** Provisional zero-offset query only. Authority always rebuilds placement using the selected offset. */
+	UPROPERTY(BlueprintReadOnly, Category = "Recovery")
+	bool bHasPlacement = false;
 	UPROPERTY(BlueprintReadOnly, Category = "Recovery")
 	FVector LinearVelocity = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly, Category = "Recovery")
 	FVector AngularVelocityRadians = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly, Category = "Recovery")
 	float StableSeconds = 0.f;
+
+	/** Local cached facts captured before selection; no new physics sampling or network authority. */
+	UPROPERTY(BlueprintReadOnly, Category = "Recovery")
+	FRagdollAnimationProperties RagdollProperties;
 };
 
 /** Presentation approval only. CMC remains the sole replicated movement lifecycle. Keep native FRepLayout. */
 USTRUCT()
-struct IMAGINEGAME_API FIMGRagdollRecoveryRepState
+struct IMAGINEGAME_API FRagdollRecoveryRepState
 {
 	GENERATED_BODY()
 
@@ -424,7 +520,9 @@ struct IMAGINEGAME_API FIMGRagdollRecoveryRepState
 	UPROPERTY()
 	uint32 Attempt = 0;
 	UPROPERTY()
-	FIMGRagdollRecoverySelection Selection;
+	uint32 RejectedAttempt = 0;
+	UPROPERTY()
+	FRagdollRecoverySelection Selection;
 	UPROPERTY()
 	double EarliestRecoveryServerTime = 0.0;
 	UPROPERTY()

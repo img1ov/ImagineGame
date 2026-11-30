@@ -5,25 +5,15 @@
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Character/IMGPawnExtensionComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
-#include "GameFramework/GameStateBase.h"
 #include "IMGLogChannels.h"
 #include "Templates/UnrealTemplate.h"
 
 double UIMGRagdollComponent::GetRagdollServerTime() const
 {
-	const UWorld* World = GetWorld();
-	if (!World)
-	{
-		return -1.0;
-	}
-	if (GetOwner() && GetOwner()->HasAuthority())
-	{
-		return World->GetTimeSeconds();
-	}
-	const AGameStateBase* GameState = World->GetGameState();
-	return GameState ? GameState->GetServerWorldTimeSeconds() : -1.0;
+	return IMGRagdoll::GetServerTime(GetOwner());
 }
 
 void UIMGRagdollComponent::InitializeRecoveryPresentation()
@@ -103,26 +93,35 @@ void UIMGRagdollComponent::ReleaseRecoveryPresentation()
 	RecoveryPresentation.PawnExtension.Reset();
 }
 
-void UIMGRagdollComponent::ClearRecoveryPose()
+void UIMGRagdollComponent::FinishRecoveryPoseBlend()
 {
-	if (UAnimInstance* Anim = RecoveryPresentation.AnimInstance.Get(); Anim && RecoveryPresentation.bHasPose)
+	if (!RecoveryPresentation.bOverridesMeshTick)
 	{
-		Anim->RemovePoseSnapshot(RecoveryPoseName);
+		return;
 	}
+	RecoveryPresentation.bOverridesMeshTick = false;
 	if (USkeletalMeshComponent* Mesh = RecoveryPresentation.Mesh.Get(); Mesh && Movement.IsValid() &&
 		Movement->GetRagdollMovementSession() == RecoveryPresentation.PreparedSession &&
-		Movement->GetRagdollMovementPhase() != EIMGRagdollPhase::Simulating && Character.IsValid() &&
+		Movement->GetRagdollMovementPhase() != ERagdollPhase::Simulating && Character.IsValid() &&
 		Character->GetMesh() == Mesh && Mesh->GetAnimInstance() == RecoveryPresentation.AnimInstance.Get())
 	{
 		if (Mesh->VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones)
 		{
-			Mesh->VisibilityBasedAnimTickOption = RecoveryPresentation.SavedVisibilityTick;
+			Mesh->VisibilityBasedAnimTickOption = static_cast<EVisibilityBasedAnimTickOption>(RecoveryPresentation.SavedVisibilityTick);
 		}
 		if (!RecoveryPresentation.bSavedMeshTick && Mesh->IsComponentTickEnabled())
 		{
 			Mesh->SetComponentTickEnabled(false);
 		}
 	}
+	RecoveryPresentation.PoseBlendStartTime = -1.0;
+}
+
+void UIMGRagdollComponent::ClearRecoveryPose()
+{
+	FinishRecoveryPoseBlend();
+	// Named snapshots belong to the AnimInstance. A Slot/state transition may still consume this one
+	// after our blend timer expires; the next installed snapshot replaces it in place.
 	RecoveryPresentation.Mesh.Reset();
 	RecoveryPresentation.AnimInstance.Reset();
 	RecoveryPresentation.PreparedSession = 0;
@@ -139,7 +138,7 @@ void UIMGRagdollComponent::BeginRecoverySession(uint16 Session, int16 Activation
 		return;
 	}
 	ClearRecoveryPose();
-	RecoveryApproval = FIMGRagdollRecoveryRepState();
+	RecoveryApproval = FRagdollRecoveryRepState();
 	RecoveryApproval.Session = Session;
 	RecoveryApproval.ActivationKey = ActivationKey;
 	RecoveryApproval.EarliestRecoveryServerTime = EarliestServerTime;
@@ -159,11 +158,11 @@ void UIMGRagdollComponent::DelayRecoverySession(uint16 Session, double EarliestS
 }
 
 bool UIMGRagdollComponent::PublishApprovedRecovery(
-	uint16 Session, uint32 Attempt, const FIMGRagdollRecoverySelection& Selection)
+	uint16 Session, uint32 Attempt, const FRagdollRecoverySelection& Selection)
 {
 	if (!GetOwner() || !GetOwner()->HasAuthority() || Session == 0 ||
 		Session != RecoveryApproval.Session || RecoveryApproval.bEnded || RecoveryApproval.bApproved || Attempt == 0 ||
-		GetRagdollSession() != Session || GetRagdollPhase() != EIMGRagdollPhase::Recovering)
+		GetRagdollSession() != Session || GetRagdollPhase() != ERagdollPhase::Recovering)
 	{
 		return false;
 	}
@@ -202,25 +201,162 @@ void UIMGRagdollComponent::EndRecoverySession(uint16 Session)
 		RecoveryApproval.bEnded = true;
 		GetOwner()->ForceNetUpdate();
 	}
-	if (RecoveryPresentation.PreparedSession == Session)
+	// Keep the preparation identity until replacement so a normal end cannot look like a skipped recovery.
+	if (RecoveryPresentation.PreparedSession == Session && !HasActiveRecoveryPoseBlend())
 	{
-		ClearRecoveryPose();
+		FinishRecoveryPoseBlend();
 	}
+}
+
+bool UIMGRagdollComponent::HasActiveRecoveryPoseBlend() const
+{
+	return RecoveryPresentation.bHasPose
+		&& RecoveryPresentation.PoseBlendStartTime >= 0.0
+		&& RecoveryPresentation.AnimInstance.IsValid()
+		&& RecoveryPresentation.Mesh.IsValid()
+		&& GetRecoveryPoseWeight() > 0.f;
+}
+
+bool UIMGRagdollComponent::InstallRecoveryPoseSnapshot(
+	uint16 Session, uint32 Attempt, bool bReleaseHold, bool bRequireAnimInstance)
+{
+	if (RecoveryPresentation.bPreparing || RecoveryPresentation.bReleasing || !Character.IsValid())
+	{
+		return false;
+	}
+
+	TGuardValue<bool> Preparing(RecoveryPresentation.bPreparing, true);
+	USkeletalMeshComponent* Mesh = Character->GetMesh();
+	UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
+	const bool bCanBlendPose = IsValid(Anim)
+		&& !RecoveryPoseName.IsNone()
+		&& FMath::IsFinite(RecoveryPoseBlendTime)
+		&& RecoveryPoseBlendTime > 0.f;
+	if (!bCanBlendPose)
+	{
+		if (bRequireAnimInstance)
+		{
+			return false;
+		}
+		return !bReleaseHold || ReleaseRecoveryHold(Session);
+	}
+
+	ClearRecoveryPose();
+	FRagdollPoseSnapshot Pose;
+	bool bHasPose = false;
+	if (bReleaseHold)
+	{
+		bHasPose = GetRecoveryPose(Session, Pose);
+		if (!bHasPose && (Mesh->IsAnySimulatingPhysics() || Mesh->bPauseAnims || !Mesh->GetAttachParent()))
+		{
+			return false;
+		}
+	}
+	else if (RecoveryHold.Snapshot.IsValid() && Mesh->GetSkeletalMeshAsset() == RecoveryHold.MeshAsset.Get())
+	{
+		Pose = RecoveryHold.Snapshot;
+		bHasPose = true;
+	}
+
+	// An invalid/empty local snapshot cannot blend, but must not block the no-montage fallback.
+	bHasPose = bHasPose && Pose.IsValid() && Pose.Pose.LocalTransforms.IsValidIndex(0)
+		&& Pose.Pose.BoneNames.Num() == Pose.Pose.LocalTransforms.Num();
+
+	if (bReleaseHold && !ReleaseRecoveryHold(Session))
+	{
+		return false;
+	}
+
+	const bool bStillValid = !bTearingDown && IsRegistered() && IsActive()
+		&& Character.IsValid() && IsValid(Mesh) && IsValid(Anim)
+		&& Character->GetMesh() == Mesh
+		&& Mesh->GetAnimInstance() == Anim
+		&& GetRagdollSession() == Session && !ActiveState.bExternalTransition
+		&& (bReleaseHold
+			? (IsRagdollAvailable() && GetRagdollPhase() == ERagdollPhase::Recovering
+				&& ((RecoveryApproval.Session == Session && RecoveryApproval.Attempt == Attempt
+					&& RecoveryApproval.bApproved && !RecoveryApproval.bEnded)
+					|| (RecoveryPrediction.Matches(Session, Attempt)
+						&& Movement->HasRagdollRecoveryPrediction(Session))))
+			: GetRagdollPhase() == ERagdollPhase::Inactive);
+	if (!bStillValid)
+	{
+		return false;
+	}
+
+	if (bHasPose)
+	{
+		// SnapshotPose stores the root in the detached mesh frame. Push the mesh-frame rebase only onto
+		// PelvisBone (leaving root at Identity and non-simulated IK roots such as ik_foot_root undisturbed)
+		// so local-space pose blending cannot double-spin root + pelvis or swing FootPlacement IK targets.
+		const FTransform OldRootInNewMesh =
+			(Pose.Pose.LocalTransforms[0] * Pose.MeshWorldTransform).GetRelativeTransform(Mesh->GetComponentTransform());
+		const USkeletalMesh* MeshAsset = Mesh->GetSkeletalMeshAsset();
+		bHasPose = !OldRootInNewMesh.ContainsNaN() && IsValid(MeshAsset);
+		if (bHasPose)
+		{
+			const FReferenceSkeleton& RefSkeleton = MeshAsset->GetRefSkeleton();
+			const int32 PelvisIndex = RefSkeleton.FindBoneIndex(PelvisBone);
+			bool bRebasedPelvis = false;
+			if (Pose.Pose.LocalTransforms.Num() == RefSkeleton.GetNum()
+				&& Pose.Pose.LocalTransforms.IsValidIndex(PelvisIndex)
+				&& PelvisIndex > 0
+				&& RefSkeleton.GetParentIndex(PelvisIndex) == 0)
+			{
+				FTransform RebasedPelvis = Pose.Pose.LocalTransforms[PelvisIndex] * OldRootInNewMesh;
+				RebasedPelvis.NormalizeRotation();
+				bHasPose = !RebasedPelvis.ContainsNaN();
+				if (bHasPose)
+				{
+					Pose.Pose.LocalTransforms[PelvisIndex] = RebasedPelvis;
+					bRebasedPelvis = true;
+				}
+			}
+			if (bHasPose)
+			{
+				Pose.Pose.LocalTransforms[0] = bRebasedPelvis ? FTransform::Identity : OldRootInNewMesh;
+				Pose.Pose.LocalTransforms[0].NormalizeRotation();
+				// AddPoseSnapshot resets an existing entry. Populate once, after all handoff callbacks have returned.
+				FPoseSnapshot& Installed = Anim->AddPoseSnapshot(RecoveryPoseName);
+				Installed = MoveTemp(Pose.Pose);
+				Installed.SnapshotName = RecoveryPoseName;
+			}
+		}
+	}
+
+	RecoveryPresentation.PreparedSession = Session;
+	RecoveryPresentation.PreparedAttempt = Attempt;
+	RecoveryPresentation.Mesh = Mesh;
+	RecoveryPresentation.AnimInstance = Anim;
+	RecoveryPresentation.bHasPose = bHasPose;
+	RecoveryPresentation.PoseBlendStartTime = bHasPose && GetWorld() ? GetWorld()->GetTimeSeconds() : -1.0;
+	RecoveryPresentation.SavedVisibilityTick = static_cast<uint8>(Mesh->VisibilityBasedAnimTickOption);
+	RecoveryPresentation.bSavedMeshTick = Mesh->IsComponentTickEnabled();
+	if (bHasPose || bRequireAnimInstance)
+	{
+		RecoveryPresentation.bOverridesMeshTick = true;
+		Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		Mesh->SetComponentTickEnabled(true);
+	}
+	if (bHasPose && !bTearingDown && IsRegistered() && IsActive())
+	{
+		SetExecutionTickEnabled(true);
+	}
+	return true;
 }
 
 bool UIMGRagdollComponent::PrepareRecoveryPresentation(uint16 Session, uint32 Attempt)
 {
+	const bool bPredicted = RecoveryPrediction.Matches(Session, Attempt)
+		&& Movement.IsValid() && Movement->HasRagdollRecoveryPrediction(Session);
 	if (RecoveryPresentation.bPreparing || RecoveryPresentation.bReleasing || !IsRagdollAvailable() ||
 		!Movement.IsValid() || !Movement->IsRagdollRecoveryReady() ||
-		Session != RecoveryApproval.Session || Session != GetRagdollSession() ||
+		Session != GetRagdollSession() ||
 		Session != Movement->GetRagdollMovementSession() ||
-		Attempt != RecoveryApproval.Attempt || !RecoveryApproval.bApproved || RecoveryApproval.bEnded)
+		(!bPredicted && (Session != RecoveryApproval.Session || Attempt != RecoveryApproval.Attempt
+			|| !RecoveryApproval.bApproved || RecoveryApproval.bEnded)))
 	{
 		return false;
-	}
-	if (RecoveryApproval.bSkipMontage)
-	{
-		return ReleaseRecoveryHold(Session);
 	}
 	if (RecoveryPresentation.PreparedSession == Session && RecoveryPresentation.PreparedAttempt == Attempt &&
 		RecoveryPresentation.AnimInstance.IsValid() && Character->GetMesh() == RecoveryPresentation.Mesh.Get() &&
@@ -228,81 +364,41 @@ bool UIMGRagdollComponent::PrepareRecoveryPresentation(uint16 Session, uint32 At
 	{
 		return true;
 	}
-	TGuardValue<bool> Preparing(RecoveryPresentation.bPreparing, true);
-	USkeletalMeshComponent* Mesh = Character->GetMesh();
-	UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
-	if (!Anim || RecoveryPoseName.IsNone() || !FMath::IsFinite(RecoveryPoseBlendTime) || RecoveryPoseBlendTime <= 0.f)
-	{
-		return false;
-	}
-	ClearRecoveryPose();
-	FIMGRagdollPoseSnapshot Pose;
-	const bool bHasPose = GetRecoveryPose(Session, Pose);
-	if (!bHasPose && (Mesh->IsAnySimulatingPhysics() || Mesh->bPauseAnims || !Mesh->GetAttachParent()))
-	{
-		return false;
-	}
-	// A late join or a body-free dedicated-server consumer has no physical pose to install.
-	if (bHasPose)
-	{
-		FPoseSnapshot& Installed = Anim->AddPoseSnapshot(RecoveryPoseName);
-		Installed = Pose.Pose;
-		Installed.SnapshotName = RecoveryPoseName;
-	}
-	if (!ReleaseRecoveryHold(Session))
-	{
-		if (bHasPose)
-		{
-			Anim->RemovePoseSnapshot(RecoveryPoseName);
-		}
-		return false;
-	}
-	if (!IsRagdollAvailable() || GetRagdollSession() != Session || RecoveryApproval.bEnded ||
-		Character->GetMesh() != Mesh || Mesh->GetAnimInstance() != Anim)
-	{
-		if (bHasPose)
-		{
-			Anim->RemovePoseSnapshot(RecoveryPoseName);
-		}
-		return false;
-	}
-	if (bHasPose && !Pose.Pose.LocalTransforms.IsEmpty())
-	{
-		// SnapshotPose stores the root in the detached mesh frame; preserve its world pose after reattachment.
-		Anim->AddPoseSnapshot(RecoveryPoseName).LocalTransforms[0] =
-			(Pose.Pose.LocalTransforms[0] * Pose.MeshWorldTransform).GetRelativeTransform(Mesh->GetComponentTransform());
-	}
-	RecoveryPresentation.PreparedSession = Session;
-	RecoveryPresentation.PreparedAttempt = Attempt;
-	RecoveryPresentation.Mesh = Mesh;
-	RecoveryPresentation.AnimInstance = Anim;
-	RecoveryPresentation.bHasPose = bHasPose;
-	RecoveryPresentation.PoseBlendStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : -1.0;
-	RecoveryPresentation.SavedVisibilityTick = Mesh->VisibilityBasedAnimTickOption;
-	RecoveryPresentation.bSavedMeshTick = Mesh->IsComponentTickEnabled();
-	Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-	Mesh->SetComponentTickEnabled(true);
-	return true;
+	// Fallback (bSkipMontage) still installs the pose snapshot when an AnimInstance exists, but never blocks headless servers.
+	return InstallRecoveryPoseSnapshot(Session, Attempt, /*bReleaseHold=*/true,
+		/*bRequireAnimInstance=*/bPredicted ? RecoveryPrediction.Selection.Montage != nullptr : !RecoveryApproval.bSkipMontage);
 }
 
 float UIMGRagdollComponent::GetRecoveryPoseWeight() const
 {
 	const UWorld* World = GetWorld();
 	const double Now = World ? World->GetTimeSeconds() : -1.0;
-	if (!RecoveryPresentation.bHasPose || !RecoveryApproval.bApproved || RecoveryApproval.bEnded ||
-		RecoveryApproval.bSkipMontage || RecoveryPresentation.PoseBlendStartTime < 0.0 ||
-		Now < RecoveryPresentation.PoseBlendStartTime || RecoveryPoseBlendTime <= 0.f)
+	if (!RecoveryPresentation.bHasPose
+		|| RecoveryPresentation.PoseBlendStartTime < 0.0
+		|| Now < RecoveryPresentation.PoseBlendStartTime
+		|| !FMath::IsFinite(RecoveryPoseBlendTime)
+		|| RecoveryPoseBlendTime <= 0.f)
 	{
 		return 0.f;
 	}
-	return FMath::Clamp(1.f - static_cast<float>(Now - RecoveryPresentation.PoseBlendStartTime) / RecoveryPoseBlendTime, 0.f, 1.f);
+	const float Alpha = FMath::Clamp(
+		static_cast<float>((Now - RecoveryPresentation.PoseBlendStartTime) / static_cast<double>(RecoveryPoseBlendTime)),
+		0.f, 1.f);
+	// Smoothstep avoids a derivative kink at the start and end of the floor-to-recovery blend.
+	return 1.f - Alpha * Alpha * (3.f - 2.f * Alpha);
 }
 
 void UIMGRagdollComponent::OnRep_RecoveryApproval()
 {
-	if (RecoveryApproval.bEnded || (RecoveryPresentation.PreparedSession != 0 &&
-		(RecoveryPresentation.PreparedSession != RecoveryApproval.Session ||
-			RecoveryPresentation.PreparedAttempt != RecoveryApproval.Attempt)))
+	const bool bMatchingPrediction = RecoveryPresentation.PreparedSession != 0
+		&& RecoveryPrediction.Matches(RecoveryPresentation.PreparedSession, RecoveryPresentation.PreparedAttempt)
+		&& RecoveryApproval.Session == RecoveryPrediction.Session
+		&& !RecoveryApproval.bApproved && !RecoveryApproval.bEnded;
+	const bool bSessionReplaced = RecoveryPresentation.PreparedSession != 0
+		&& !bMatchingPrediction
+		&& (RecoveryPresentation.PreparedSession != RecoveryApproval.Session
+			|| (!RecoveryApproval.bEnded && RecoveryPresentation.PreparedAttempt != RecoveryApproval.Attempt));
+	if (bSessionReplaced)
 	{
 		ClearRecoveryPose();
 	}
@@ -310,16 +406,30 @@ void UIMGRagdollComponent::OnRep_RecoveryApproval()
 	{
 		ASC->RetryReplicatedMontage();
 	}
+	OnRecoveryApprovalUpdated.Broadcast();
 }
 
 void UIMGRagdollComponent::UpdateRecoveryPresentation()
 {
+	if (RecoveryPresentation.PoseBlendStartTime >= 0.0 && !HasActiveRecoveryPoseBlend())
+	{
+		FinishRecoveryPoseBlend();
+		if (!bTearingDown && IsRegistered() && IsActive() && Movement.IsValid())
+		{
+			SetExecutionTickEnabled(ActiveState.Phase != ERagdollPhase::Inactive
+				|| LocalSession != 0
+				|| BodySessionState.Session != 0);
+		}
+	}
 	if (RecoveryApproval.bEnded)
 	{
-		if (RecoveryPresentation.PreparedSession != 0)
-		{
-			ClearRecoveryPose();
-		}
+		return;
+	}
+	if (RecoveryApproval.bApproved && RecoveryApproval.bSkipMontage
+		&& ActiveState.Phase == ERagdollPhase::Recovering)
+	{
+		// Simulated proxies do not run the ability or receive a montage callback for this branch.
+		PrepareRecoveryPresentation(RecoveryApproval.Session, RecoveryApproval.Attempt);
 		return;
 	}
 	if (UIMGAbilitySystemComponent* ASC = RecoveryPresentation.ASC.Get(); ASC && RecoveryApproval.bApproved &&
@@ -333,21 +443,42 @@ void UIMGRagdollComponent::UpdateRecoveryPresentation()
 FIMGReplicatedMontagePrerequisiteResult UIMGRagdollComponent::CheckRecoveryMontagePrerequisite(
 	const UAnimMontage* Montage, uint8 PlayInstanceId)
 {
-	const bool bListed = RecoveryAnimations.ContainsByPredicate(
-		[Montage](const FIMGRagdollRecoveryAnimation& Entry) { return Montage && Entry.Montage == Montage; });
-	const bool bMatchingAsset = Montage && RecoveryApproval.Selection.Montage == Montage;
-	if (!bListed && !bMatchingAsset)
+	if (!Montage)
 	{
 		return {};
 	}
+	const bool bMatchingAsset = RecoveryApproval.Selection.Montage == Montage;
+	const bool bLiveRagdoll = GetRagdollPhase() != ERagdollPhase::Inactive
+		&& Movement.IsValid() && Movement->MovementMode != MOVE_None;
 	const bool bMatchingInstance = bMatchingAsset && RecoveryApproval.bHasMontageInstance &&
 		RecoveryApproval.MontagePlayInstanceId == PlayInstanceId;
-	if (bMatchingInstance && (RecoveryApproval.bEnded ||
-		(GetRagdollSession() == RecoveryApproval.Session && GetRagdollPhase() == EIMGRagdollPhase::Inactive)))
+	if (RecoveryApproval.bApproved && !RecoveryApproval.bEnded && !RecoveryApproval.bSkipMontage
+		&& !RecoveryApproval.Selection.Montage && Movement.IsValid() && Movement->MovementMode != MOVE_None)
+	{
+		return {EIMGReplicatedMontageReadiness::Waiting, -1.f, TEXT("RagdollMontageReference")};
+	}
+	if (!bMatchingAsset && RecoveryApproval.Session == GetRagdollSession()
+		&& ((RecoveryApproval.bApproved && (RecoveryApproval.Selection.Montage || RecoveryApproval.bSkipMontage))
+			|| RecoveryApproval.bEnded))
+	{
+		// The known recovery result cannot own a different montage from another execution.
+		return {};
+	}
+	if (!bMatchingInstance || (bLiveRagdoll && GetRagdollSession() != RecoveryApproval.Session))
+	{
+		// Montage replication may beat its approval. The live ragdoll session owns the handoff, not an asset list.
+		if (bLiveRagdoll || (bMatchingAsset && RecoveryApproval.bApproved && !RecoveryApproval.bEnded))
+		{
+			return {EIMGReplicatedMontageReadiness::Waiting, -1.f, TEXT("RagdollApproval")};
+		}
+		return {};
+	}
+	if (RecoveryApproval.bEnded ||
+		(GetRagdollSession() == RecoveryApproval.Session && GetRagdollPhase() == ERagdollPhase::Inactive))
 	{
 		return {EIMGReplicatedMontageReadiness::Discard, -1.f, TEXT("RagdollEnded")};
 	}
-	if (!bMatchingInstance || !RecoveryApproval.bApproved || RecoveryApproval.bSkipMontage)
+	if (!RecoveryApproval.bApproved || RecoveryApproval.bSkipMontage)
 	{
 		return {EIMGReplicatedMontageReadiness::Waiting, -1.f, TEXT("RagdollApproval")};
 	}

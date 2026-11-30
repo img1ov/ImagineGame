@@ -92,6 +92,47 @@ bool UIMGTraversalComponent::Detect(FIMGTraversalCandidate& OutCandidate, EIMGTr
 	return FIMGTraversalDetector::Detect(Query, OutCandidate, OutFailure);
 }
 
+bool UIMGTraversalComponent::DetectForRemoteRequest(FIMGTraversalCandidate& OutCandidate,
+    EIMGTraversalFailure& OutFailure, FVector Direction, EIMGTraversalRequestSource Source,
+    const FVector* HintFrontLedge) const
+{
+	AIMGCharacter* Character = Cast<AIMGCharacter>(GetOwner());
+	FIMGTraversalQuery Query;
+	Query.Character = Character;
+	if (Direction.IsNearlyZero() && Character && Source == EIMGTraversalRequestSource::AI)
+	{
+		Direction = GetMovementIntent(Source);
+	}
+	Query.Direction = Direction.IsNearlyZero() && Character ? Character->GetActorForwardVector() : Direction;
+	Query.Source = Source;
+	Query.Settings = DetectorSettings;
+	const float DistTol = FMath::IsFinite(InitiationSettings.ServerDistanceTolerance)
+	    ? FMath::Max(0.f, InitiationSettings.ServerDistanceTolerance)
+	    : 0.f;
+	if (InitiationSettings.bEnabled)
+	{
+		const float DotTol = FMath::IsFinite(InitiationSettings.ServerDirectionDotTolerance)
+		    ? FMath::Clamp(InitiationSettings.ServerDirectionDotTolerance, 0.f, 1.f)
+		    : 0.f;
+		const float HeightTol = FMath::IsFinite(InitiationSettings.ServerHeightTolerance)
+		    ? FMath::Max(0.f, InitiationSettings.ServerHeightTolerance)
+		    : 0.f;
+		Query.ExtraSearchDistance = DistTol;
+		Query.Settings.MinHeight = FMath::Max(0.f, Query.Settings.MinHeight - HeightTol);
+		Query.Settings.MaxHeight += HeightTol;
+		Query.Settings.MaxDrop += HeightTol;
+		Query.Settings.MinFacingDot = FMath::Max(-1.f, Query.Settings.MinFacingDot - DotTol);
+		Query.Settings.AutomaticMinFacingDot = FMath::Max(-1.f, Query.Settings.AutomaticMinFacingDot - DotTol);
+	}
+	if (HintFrontLedge && !HintFrontLedge->ContainsNaN())
+	{
+		Query.bHasHintFrontLedge = true;
+		Query.HintFrontLedge = *HintFrontLedge;
+		Query.HintMatchRadius = DistTol + 25.f;
+	}
+	return FIMGTraversalDetector::Detect(Query, OutCandidate, OutFailure);
+}
+
 UMotionWarpingComponent* UIMGTraversalComponent::GetMotionWarpingComponent() const
 {
 	return GetOwner() ? GetOwner()->FindComponentByClass<UMotionWarpingComponent>() : nullptr;
@@ -119,7 +160,7 @@ bool UIMGTraversalComponent::CanInitiate(
 		return true;
 	}
 	const float Distances[] = {Settings.ManualMaxDistance, Settings.StandingMaxDistance,
-	    Settings.AutomaticMaxDistance, Settings.ServerDistanceTolerance};
+	    Settings.AutomaticMaxDistance, Settings.ServerDistanceTolerance, Settings.ServerHeightTolerance};
 	for (float Value : Distances)
 	{
 		if (!FMath::IsFinite(Value) || Value < 0.f)
@@ -132,18 +173,22 @@ bool UIMGTraversalComponent::CanInitiate(
 	if (!FMath::IsFinite(Settings.ManualMovementDirectionDot) ||
 	    FMath::Abs(Settings.ManualMovementDirectionDot) > 1.f ||
 	    !FMath::IsFinite(Settings.AutomaticMovementDirectionDot) ||
-	    FMath::Abs(Settings.AutomaticMovementDirectionDot) > 1.f || !FMath::IsFinite(PlanarDistance))
+	    FMath::Abs(Settings.AutomaticMovementDirectionDot) > 1.f ||
+	    !FMath::IsFinite(Settings.ServerDirectionDotTolerance) ||
+	    Settings.ServerDirectionDotTolerance < 0.f || Settings.ServerDirectionDotTolerance > 1.f ||
+	    !FMath::IsFinite(PlanarDistance))
 	{
 		return Reject(TEXT("Invalid direction-dot settings or distance"));
 	}
+	const float DotTolerance = bRemoteRequest ? Settings.ServerDirectionDotTolerance : 0.f;
 	const FVector ToLedge = ToLedgeOffset.GetSafeNormal2D();
 	// A player request carries the facing used for its search. AI can search along its path before turning.
 	const FVector Facing = Candidate.RequestSource == EIMGTraversalRequestSource::AI
 	    ? Character->GetActorForwardVector().GetSafeNormal2D() : Candidate.ApproachDirection;
-	const float MinFacingDot = Candidate.RequestSource == EIMGTraversalRequestSource::Automatic
+	const float RawMinFacingDot = Candidate.RequestSource == EIMGTraversalRequestSource::Automatic
 	    ? DetectorSettings.AutomaticMinFacingDot : DetectorSettings.MinFacingDot;
-	if (!FMath::IsFinite(MinFacingDot) || FMath::Abs(MinFacingDot) > 1.f ||
-	    FVector::DotProduct(Facing, ToLedge) < MinFacingDot)
+	if (!FMath::IsFinite(RawMinFacingDot) || FMath::Abs(RawMinFacingDot) > 1.f ||
+	    FVector::DotProduct(Facing, ToLedge) < FMath::Max(-1.f, RawMinFacingDot - DotTolerance))
 	{
 		return Reject(TEXT("Facing outside allowed angle"));
 	}
@@ -153,8 +198,9 @@ bool UIMGTraversalComponent::CanInitiate(
 	float AllowedDistance = 0.f;
 	if (bAutomatic)
 	{
+		const float MinAutoDot = FMath::Max(-1.f, Settings.AutomaticMovementDirectionDot - DotTolerance);
 		if ((!Settings.bAllowAutomaticInAir && !Movement->IsMovingOnGround()) || Intent.IsNearlyZero() ||
-		    FVector::DotProduct(Intent, ToLedge) < Settings.AutomaticMovementDirectionDot)
+		    FVector::DotProduct(Intent, ToLedge) < MinAutoDot)
 		{
 			return Reject(TEXT("Automatic movement mode or intent rejected"));
 		}
@@ -162,8 +208,9 @@ bool UIMGTraversalComponent::CanInitiate(
 	}
 	else
 	{
+		const float MinManualDot = FMath::Max(-1.f, Settings.ManualMovementDirectionDot - DotTolerance);
 		const bool bMovingTowardLedge =
-		    !Intent.IsNearlyZero() && FVector::DotProduct(Intent, ToLedge) >= Settings.ManualMovementDirectionDot;
+		    !Intent.IsNearlyZero() && FVector::DotProduct(Intent, ToLedge) >= MinManualDot;
 		if (!Settings.bAllowStandingManual && !bMovingTowardLedge)
 		{
 			return Reject(TEXT("Standing manual initiation disabled"));
@@ -443,7 +490,9 @@ bool UIMGTraversalComponent::BeginTraversal(const FIMGTraversalCandidate& Candid
 	else { ResetReplaySession(); }
 	ReplayMoveExecutions.Reset();
 	GroundHandoffIgnores.Reset();
+	LastGroundHandoffFailure.Reset();
 	bMontageCompletionPending = false;
+	bAuthorityExecutionConfirmed = !bLocallyPredictedTraversal;
 	bAuthorityTargetsApplied = false;
 	++TraversalTargetsRevision;
 	if (const UMotionWarpingComponent* Warping = GetMotionWarpingComponent())
@@ -540,6 +589,7 @@ void UIMGTraversalComponent::ReleaseExecution()
 	EndState.GroundHandoffTime = ActiveState.GroundHandoffTime;
 	EndState.MaxGroundAdjustment = ActiveState.MaxGroundAdjustment;
 	SetTargetTickPrerequisites(false);
+	LastGroundHandoffFailure.Reset();
 	bMontageCompletionPending = false;
 	RecordGroundHandoff = nullptr;
 	RestoreMovementIgnores();
@@ -548,6 +598,7 @@ void UIMGTraversalComponent::ReleaseExecution()
 	++TraversalTargetsRevision;
 	bCaptureTraversalExit |= GetOwner() && GetOwner()->GetLocalRole() == ROLE_AutonomousProxy && !bReplayingTraversalMove;
 	bLocallyPredictedTraversal = false;
+	bAuthorityExecutionConfirmed = false;
 	bAuthorityTargetsApplied = false;
 	SetComponentTickEnabled(false);
 	if (GetOwner() && GetOwner()->HasAuthority())
@@ -647,6 +698,7 @@ void UIMGTraversalComponent::ReconcilePredictedTargets()
 	}
 	// Phase snapshots describe a different time from this client's current prediction.
 	// Accepted CMC corrections seed the replay phase; OnRep only supplies the shared boundary.
+	bAuthorityExecutionConfirmed = true;
 	ActiveState.GroundHandoffTime = ReplicatedState.GroundHandoffTime;
 	ActiveState.MaxGroundAdjustment = ReplicatedState.MaxGroundAdjustment;
 	if (bAuthorityTargetsApplied && AppliedAuthoritySequence == ReplicatedState.Sequence) { return; }
@@ -1132,6 +1184,8 @@ void UIMGTraversalComponent::ReleaseBindings()
 	ReplayPostMovement = nullptr;
 	RecordGroundHandoff = nullptr;
 	bMontageCompletionPending = false;
+	LastGroundHandoffFailure.Reset();
+	bAuthorityExecutionConfirmed = false;
 	ReplayMoveExecutions.Reset();
 	GroundHandoffIgnores.Reset();
 	RecordWarpContext = nullptr;
@@ -1199,8 +1253,7 @@ void UIMGTraversalComponent::HandleMovementUpdated(float DeltaSeconds, FVector O
 	{
 		if (Movement->IsFalling())
 		{
-			ActiveState.MovementPhase = EIMGTraversalMovementPhase::Falling;
-			OnGroundHandoffFailed.Broadcast();
+			OnGroundExitLeftGround.Broadcast();
 		}
 		else if (bMontageCompletionPending && Movement->IsMovingOnGround())
 		{
@@ -1224,6 +1277,7 @@ void UIMGTraversalComponent::HandleMovementUpdated(float DeltaSeconds, FVector O
 		if (!Instance) { return; }
 		if (!GroundPlayback.GetPlaybackPosition(Instance->GetPosition(), PlaybackPosition))
 		{
+			LastGroundHandoffFailure = TEXT("Montage position left the resolved playback path");
 			OnGroundHandoffFailed.Broadcast();
 			return;
 		}
@@ -1252,7 +1306,15 @@ void UIMGTraversalComponent::HandleMovementUpdated(float DeltaSeconds, FVector O
 	Movement->SetMovementMode(bGrounded ? MOVE_Walking : MOVE_Falling);
 	if (!OwnsExecution(ExpectedExecution) || BoundMovement.Get() != Movement) { return; }
 	bGrounded &= Movement->IsMovingOnGround();
-	if (!bGrounded) { ActiveState.MovementPhase = EIMGTraversalMovementPhase::Falling; }
+	if (!bGrounded)
+	{
+		ActiveState.MovementPhase = EIMGTraversalMovementPhase::Falling;
+		LastGroundHandoffFailure = Failure.IsEmpty() ? TEXT("Walking mode was not retained after ground handoff") : Failure;
+	}
+	else
+	{
+		LastGroundHandoffFailure.Reset();
+	}
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::Event(GetOwner(), TEXT("GroundHandoff"),
 	    FString::Printf(TEXT("Playback=%.6f Boundary=%.6f Grounded=%d Loc=%s Delta=%.6f Support=%s Impact=%s Normal=%s Failure=%s"),

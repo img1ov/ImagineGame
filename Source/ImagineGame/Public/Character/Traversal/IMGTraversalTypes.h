@@ -109,10 +109,20 @@ struct FIMGTraversalInitiationSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Automatic", meta = (EditCondition = "bEnabled"))
 	bool bAllowAutomaticInAir = true;
 
-	/** Allow for movement/ability messages arriving on different server ticks. */
+	/** Allow for movement/ability messages arriving on different server ticks and CMC position tolerance. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Networking",
 	    meta = (ClampMin = "0", EditCondition = "bEnabled", ForceUnits = "cm"))
-	float ServerDistanceTolerance = 15.f;
+	float ServerDistanceTolerance = 40.f;
+
+	/** Relaxes facing and movement-intent dot thresholds on remote server revalidation to absorb quantization/latency drift. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Networking",
+	    meta = (ClampMin = "0", ClampMax = "1", EditCondition = "bEnabled"))
+	float ServerDirectionDotTolerance = 0.15f;
+
+	/** Relaxes MinHeight/MaxHeight/MaxDrop bounds on remote server revalidation (notably for airborne triggers). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Networking",
+	    meta = (ClampMin = "0", EditCondition = "bEnabled", ForceUnits = "cm"))
+	float ServerHeightTolerance = 15.f;
 };
 
 /** Persistent geometry, safety and validation settings shared by prediction and authority. */
@@ -388,6 +398,14 @@ struct FIMGTraversalQuery
 
 	UPROPERTY(BlueprintReadWrite)
 	FIMGTraversalDetectorSettings Settings;
+
+	/** Extra planar reach added to each search layer and MaxAnimationReachDistance (used by remote revalidation). */
+	float ExtraSearchDistance = 0.f;
+
+	/** Optional client-predicted front ledge hint used only to prioritize among valid authoritative edges. */
+	bool bHasHintFrontLedge = false;
+	FVector HintFrontLedge = FVector::ZeroVector;
+	float HintMatchRadius = 0.f;
 };
 
 /** Geometry and feasible actions; animation assets never enter the detector. */

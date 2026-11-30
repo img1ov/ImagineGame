@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Components/ActorComponent.h"
-#include "Components/SkeletalMeshComponent.h"
 #include "Character/Ragdoll/IMGRagdollTypes.h"
 #include "IMGRagdollComponent.generated.h"
 
@@ -19,9 +18,9 @@ class UAnimMontage;
 struct FIMGReplicatedMontagePrerequisiteResult;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FIMGRagdollEvent, int32, Session);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FIMGRagdollEndedEvent, int32, Session, EIMGRagdollEndReason, Reason);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FIMGRagdollEndedEvent, int32, Session, ERagdollEndReason, Reason);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FIMGRagdollTransitionEvent, int32, Session, int32, TransitionRevision);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FIMGRagdollBodyUnavailableEvent, int32, Session, EIMGRagdollBodyIssue, Issue);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FIMGRagdollBodyUnavailableEvent, int32, Session, ERagdollBodyIssue, Issue);
 
 /** Local body execution and movement adapter. Abilities own the action sequence and animation selection. */
 UCLASS(BlueprintType, Blueprintable, ClassGroup = (Movement), meta = (BlueprintSpawnableComponent))
@@ -31,6 +30,7 @@ class IMAGINEGAME_API UIMGRagdollComponent : public UActorComponent
 
 public:
 	UIMGRagdollComponent(const FObjectInitializer& ObjectInitializer);
+	virtual ~UIMGRagdollComponent() override;
 
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll", meta = (DefaultToSelf = "Actor"))
 	static UIMGRagdollComponent* FindRagdollComponent(const AActor* Actor);
@@ -45,17 +45,17 @@ public:
 
 	/** BodyLocalOffset locates the matched follow point in the proposed capsule's unit-scale space. */
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "IMG|Ragdoll")
-	bool QueryRecovery(int32 ExpectedSession, FTransform& OutTransform, EIMGRagdollIssue& OutIssue, FVector BodyLocalOffset = FVector::ZeroVector) const;
+	bool QueryRecovery(int32 ExpectedSession, FTransform& OutTransform, ERagdollIssue& OutIssue, FVector BodyLocalOffset = FVector::ZeroVector) const;
 
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|Ragdoll")
 	bool BeginRecoveryAt(int32 ExpectedSession, const FTransform& Transform, FVector BodyLocalOffset = FVector::ZeroVector);
 
 	/** The receiving GA prepares/admits its action first; this commits authority movement without sending a client RPC. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|Ragdoll")
-	bool BeginTransitionAt(int32 ExpectedSession, const FIMGRagdollTransitionRequest& Request, int32& OutTransitionRevision);
+	bool BeginTransitionAt(int32 ExpectedSession, const FRagdollTransitionRequest& Request, int32& OutTransitionRevision);
 
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "IMG|Ragdoll")
-	bool QueryTransition(int32 ExpectedSession, const FIMGRagdollTransitionRequest& Request, EIMGRagdollIssue& OutIssue) const;
+	bool QueryTransition(int32 ExpectedSession, const FRagdollTransitionRequest& Request, ERagdollIssue& OutIssue) const;
 
 	/** The ability must complete or abort its session; there is no automatic recovery timer. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|Ragdoll")
@@ -82,7 +82,7 @@ public:
 		FVector& OutVelocity) const;
 
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "IMG|Ragdoll")
-	bool GetTransitionPose(int32 ExpectedSession, int32 ExpectedRevision, FIMGRagdollPoseSnapshot& OutSnapshot) const;
+	bool GetTransitionPose(int32 ExpectedSession, int32 ExpectedRevision, FRagdollPoseSnapshot& OutSnapshot) const;
 
 	/** Release after installing the pose; discard also works when the receiving action was cancelled. */
 	UFUNCTION(BlueprintCallable, Category = "IMG|Ragdoll")
@@ -90,7 +90,7 @@ public:
 
 	/** Local pose; animation must install it before releasing the recovery hold. */
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "IMG|Ragdoll")
-	bool GetRecoveryPose(int32 ExpectedSession, FIMGRagdollPoseSnapshot& OutSnapshot) const;
+	bool GetRecoveryPose(int32 ExpectedSession, FRagdollPoseSnapshot& OutSnapshot) const;
 
 	UFUNCTION(BlueprintCallable, Category = "IMG|Ragdoll")
 	bool ReleaseRecoveryHold(int32 ExpectedSession);
@@ -115,7 +115,7 @@ public:
 	bool IsRagdollBodyActive(int32 ExpectedSession) const;
 
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll")
-	EIMGRagdollBodyIssue GetRagdollBodyIssue() const { return BodyIssue; }
+	ERagdollBodyIssue GetRagdollBodyIssue() const { return BodyIssue; }
 
 	/** Add this local offset when matching body facts to the accepted movement frame. */
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll")
@@ -125,7 +125,7 @@ public:
 	}
 
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll")
-	EIMGRagdollPhase GetRagdollPhase() const { return ActiveState.Phase; }
+	ERagdollPhase GetRagdollPhase() const { return ActiveState.Phase; }
 
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll")
 	bool IsFaceUp() const;
@@ -137,7 +137,7 @@ public:
 	FVector GetRagdollInitialVelocity() const { return ActiveState.InitialVelocity; }
 
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll")
-	EIMGRagdollIssue GetRagdollMovementIssue() const;
+	ERagdollIssue GetRagdollMovementIssue() const;
 
 	/** Read-only sampling seam for a custom target. The native implementation reads the simulated pelvis. */
 	UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "IMG|Ragdoll")
@@ -149,16 +149,31 @@ public:
 	bool GetRagdollBodyMotion(FVector& OutLinearVelocity, FVector& OutAngularVelocityRadians) const;
 	virtual bool GetRagdollBodyMotion_Implementation(FVector& OutLinearVelocity, FVector& OutAngularVelocityRadians) const;
 
+	/** Cached game-thread snapshot; this getter never samples physics or performs traces. */
+	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll|Animation")
+	FRagdollAnimationProperties GetRagdollProperties() const { return RagdollProperties; }
+
+	/** Local presentation input. The gameplay source owns replication and maps its own injury classification. */
+	UFUNCTION(BlueprintCallable, Category = "IMG|Ragdoll|Animation")
+	bool SetRagdollAnimationInput(int32 ExpectedSession, float RollAmount, ERagdollInjuryState InjuryState);
+
 	//~ Recovery presentation module (same component; abilities own decisions and completion)
-	const FIMGRagdollRecoveryRepState& GetRecoveryApproval() const { return RecoveryApproval; }
-	const TArray<FIMGRagdollRecoveryAnimation>& GetRecoveryAnimations() const { return RecoveryAnimations; }
+	FSimpleMulticastDelegate OnRecoveryApprovalUpdated;
+	const FRagdollRecoveryRepState& GetRecoveryApproval() const { return RecoveryApproval; }
 	bool BindRecoveryAbilitySystem(UIMGAbilitySystemComponent* ASC);
 	void BeginRecoverySession(uint16 Session, int16 ActivationKey, double EarliestServerTime);
 	void DelayRecoverySession(uint16 Session, double EarliestServerTime);
-	bool PublishApprovedRecovery(uint16 Session, uint32 Attempt, const FIMGRagdollRecoverySelection& Selection);
+	bool PublishApprovedRecovery(uint16 Session, uint32 Attempt, const FRagdollRecoverySelection& Selection);
 	bool PublishRecoveryMontageInstance(uint16 Session, uint32 Attempt, uint8 PlayInstanceId);
 	void EndRecoverySession(uint16 Session);
 	bool PrepareRecoveryPresentation(uint16 Session, uint32 Attempt);
+	bool PredictRecovery(uint16 Session, uint32 Attempt, const FRagdollRecoverySelection& Selection);
+	bool HasRecoveryPrediction(uint16 Session) const;
+	bool AcceptRecoveryPrediction(uint16 Session, uint32 Attempt, const FRagdollRecoverySelection& Selection);
+	void RejectRecoveryPrediction(uint16 Session, uint32 Attempt);
+	void DiscardRecoveryPrediction();
+	void PublishRejectedRecovery(uint16 Session, uint32 Attempt);
+	bool HasActiveRecoveryPoseBlend() const;
 	double GetRagdollServerTime() const;
 
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll|Recovery")
@@ -192,8 +207,15 @@ public:
 	virtual void OnRep_IsActive() override;
 
 protected:
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|Recovery", meta = (TitleProperty = "Montage"))
-	TArray<FIMGRagdollRecoveryAnimation> RecoveryAnimations;
+	/** Native sampling has completed; forward RagdollProperties here. DeltaTime == 0 publishes lifecycle invalidation. */
+	UFUNCTION(BlueprintImplementableEvent, Category = "IMG|Ragdoll|Animation", meta = (DisplayName = "Update Ragdoll Post Physics"))
+	void K2_UpdateRagdollPostPhysics(float DeltaTime);
+
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "IMG|Ragdoll|Animation")
+	FRagdollAnimationProperties RagdollProperties;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|Animation")
+	FRagdollPresentationSettings PresentationSettings;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|Recovery")
 	FName RecoveryPoseName = TEXT("RagdollRecovery");
@@ -202,7 +224,7 @@ protected:
 
 	//~ Configuration
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|Movement")
-	FIMGRagdollSettings Settings;
+	FRagdollSettings Settings;
 
 	UPROPERTY(EditDefaultsOnly, Replicated, BlueprintReadOnly, Category = "IMG|Ragdoll|Target")
 	FName PelvisBone = TEXT("pelvis");
@@ -213,6 +235,10 @@ protected:
 	/** Local axis on OrientationBone pointing out of the character's chest. */
 	UPROPERTY(EditDefaultsOnly, Replicated, BlueprintReadOnly, Category = "IMG|Ragdoll|Target")
 	FVector FaceUpAxis = FVector::YAxisVector;
+
+	/** Supine get-ups typically rise facing toward the feet rather than the head. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|Target")
+	bool bInvertFacingWhenFaceUp = true;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ragdoll|Body")
 	FName BodyCollisionProfile = TEXT("Ragdoll");
@@ -283,35 +309,7 @@ protected:
 		TArray<ECollisionEnabled::Type, TInlineAllocator<4>> ShapeCollisions;
 	};
 
-	struct FSavedMeshBodyState
-	{
-		TWeakObjectPtr<USceneComponent> AttachParent;
-		FName AttachSocket;
-		FTransform RelativeTransform = FTransform::Identity;
-		FVector CharacterMeshOffset = FVector::ZeroVector;
-		FName CollisionProfile;
-		FCollisionResponseContainer CollisionResponses;
-		TEnumAsByte<ECollisionEnabled::Type> CollisionEnabled = ECollisionEnabled::NoCollision;
-		TEnumAsByte<ECollisionChannel> CollisionObjectType = ECC_Pawn;
-		EVisibilityBasedAnimTickOption VisibilityTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
-		TEnumAsByte<EPhysicsTransformUpdateMode::Type> PhysicsTransformUpdateMode = EPhysicsTransformUpdateMode::SimulationUpatesComponentTransform;
-		bool bMeshTickEnabled = false;
-		bool bPauseAnims = false;
-		bool bBlendPhysics = false;
-		bool bEnableUpdateRateOptimizations = false;
-		bool bDedicatedServerPhysics = false;
-		bool bNoSkeletonUpdate = false;
-		TArray<FSavedBodyInstanceState> Bodies;
-
-		void Capture(USkeletalMeshComponent& Mesh, const ACharacter& OwnerCharacter);
-		void Restore(
-			USkeletalMeshComponent& Mesh,
-			const ACharacter* OwnerCharacter,
-			FName ExpectedCollisionProfile,
-			bool bRestoreBodies) const;
-		static void RefreshPhysicsBlending(USkeletalMeshComponent& Mesh);
-		void Reset();
-	};
+	struct FSavedMeshBodyState;
 
 	struct FBodyStartFailureRecord
 	{
@@ -341,7 +339,7 @@ protected:
 	USkeletalMeshComponent* GetExecutionMesh() const;
 	bool IsBodyInputProducer() const;
 	bool ShouldRunDefaultBodySimulation() const;
-	void SetBodyIssue(EIMGRagdollBodyIssue Issue);
+	void SetBodyIssue(ERagdollBodyIssue Issue);
 	void CaptureRestartPose(USkeletalMeshComponent* DefaultBodyMesh = nullptr);
 
 	virtual void BeginPlay() override;
@@ -361,15 +359,18 @@ private:
 		uint16 PreparedSession = 0;
 		uint32 PreparedAttempt = 0;
 		double PoseBlendStartTime = -1.0;
-		EVisibilityBasedAnimTickOption SavedVisibilityTick = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+		uint8 SavedVisibilityTick = 0;
 		bool bSavedMeshTick = false;
+		bool bOverridesMeshTick = false;
 		bool bHasPose = false;
 		bool bPreparing = false;
 		bool bReleasing = false;
 	};
 	void InitializeRecoveryPresentation();
 	void ReleaseRecoveryPresentation();
+	void FinishRecoveryPoseBlend();
 	void ClearRecoveryPose();
+	bool InstallRecoveryPoseSnapshot(uint16 Session, uint32 Attempt, bool bReleaseHold, bool bRequireAnimInstance);
 	void UpdateRecoveryPresentation();
 	void HandleRecoveryASCInitialized();
 	void HandleRecoveryASCUninitialized();
@@ -378,7 +379,7 @@ private:
 	void OnRep_RecoveryApproval();
 
 	UPROPERTY(ReplicatedUsing = OnRep_RecoveryApproval)
-	FIMGRagdollRecoveryRepState RecoveryApproval;
+	FRagdollRecoveryRepState RecoveryApproval;
 	FRecoveryPresentationState RecoveryPresentation;
 
 	struct FBodyExecutionSession
@@ -390,7 +391,11 @@ private:
 		float CapsuleHeightOffset = 0.f;
 		FVector ApprovedPelvisOffset = FVector::ZeroVector;
 		FVector ApprovedPelvisVelocity = FVector::ZeroVector;
-		TArray<FIMGRagdollBodyReference, TInlineAllocator<4>> RemoteReferences;
+		// Zero-origin history keeps world-origin shifts out of COM velocity.
+		FVector AnimationCOMLocation = FVector::ZeroVector;
+		double AnimationCOMSampleTime = -1.0;
+		uint64 AnimationCOMSampleFrame = MAX_uint64;
+		TArray<FRagdollBodyReference, TInlineAllocator<4>> RemoteReferences;
 		double RemotePresentationTime = -1.0;
 		uint16 Session = 0;
 		uint16 LastSession = 0;
@@ -404,15 +409,15 @@ private:
 
 	struct FRecoveryHoldSnapshot
 	{
-		FIMGRagdollPoseSnapshot Snapshot;
+		FRagdollPoseSnapshot Snapshot;
 		TWeakObjectPtr<USkeletalMesh> MeshAsset;
-		FSavedMeshBodyState BodyState;
+		TArray<FSavedBodyInstanceState> HeldBodies;
 
 		void Reset()
 		{
-			Snapshot = FIMGRagdollPoseSnapshot();
+			Snapshot = FRagdollPoseSnapshot();
 			MeshAsset.Reset();
-			BodyState.Reset();
+			HeldBodies.Reset();
 		}
 	};
 
@@ -431,6 +436,32 @@ private:
 		void Reset();
 	};
 
+	struct FRecoveryPredictionState
+	{
+		FRestartPoseCache RestartPose;
+		FRagdollPoseSnapshot BodyPose;
+		FRagdollRecoverySelection Selection;
+		uint16 Session = 0;
+		uint32 Attempt = 0;
+
+		bool Matches(uint16 InSession, uint32 InAttempt) const
+		{
+			return InSession != 0 && InAttempt != 0 && Session == InSession && Attempt == InAttempt;
+		}
+		bool IsActive(uint16 InSession) const
+		{
+			return InSession != 0 && Session == InSession && Attempt != 0;
+		}
+		void Reset()
+		{
+			Session = 0;
+			Attempt = 0;
+			Selection = FRagdollRecoverySelection();
+			BodyPose = FRagdollPoseSnapshot();
+			RestartPose.Reset();
+		}
+	};
+
 	struct FExternalTransitionTracker
 	{
 		uint16 ObservedSession = 0;
@@ -446,11 +477,17 @@ private:
 	UFUNCTION()
 	void HandleMovementUpdated();
 	void ReconcileState();
+	bool ValidateActiveBodyAttachmentAndResources();
 	void ReconcileExternalTransition();
 	void TickPrePhysics(float DeltaTime);
-	void TickPostPhysics();
+	void TickPostPhysics(float DeltaTime);
+	void UpdateBodyReferenceFrame();
+	void ResetRagdollAnimationProperties();
+	void UpdateRagdollAnimationProperties(float DeltaTime);
+	void UpdateRagdollCenterOfMass(const USkeletalMeshComponent& Mesh, double SampleTime, FRagdollAnimationProperties& Properties);
+	void RefreshRagdollPresentation(float DeltaTime);
 	void SampleTarget();
-	void EndLocalSession(EIMGRagdollEndReason Reason);
+	void EndLocalSession(ERagdollEndReason Reason);
 
 	bool ShouldExecuteBody() const;
 	bool EnsureBody();
@@ -468,14 +505,16 @@ private:
 	void SetExecutionTickEnabled(bool bEnabled);
 	bool HasCurrentBody() const;
 	bool PrepareBodyMesh(USkeletalMeshComponent& Mesh, uint16 Session);
+	bool StartPreparedBodySimulation(USkeletalMeshComponent& Mesh, uint16 Session, bool bHasRestartPose,
+		FVector& OutPosePelvis, double& OutPhysicsPoseError);
 	void FinishBodyStart(USkeletalMeshComponent& Mesh, const FVector& PosePelvis,
-		const FIMGRagdollBodyReference* Reference, bool bFreshLaunch, bool bHasRestartPose, double PhysicsPoseError);
+		const FRagdollBodyReference* Reference, bool bFreshLaunch, bool bHasRestartPose, double PhysicsPoseError);
 	void InitializeBodyVelocity(USkeletalMeshComponent& Mesh, const FVector& LaunchVelocity, bool bHasRestartPose, bool bInputProducer);
 	void ComputePoseFacing(const USkeletalMeshComponent& Mesh, float& OutFacingYaw, bool& bOutFaceUp) const;
 
 	//~ Observed Movement State (CMC owns the single replicated contract)
 	UPROPERTY(Transient)
-	FIMGRagdollRepState ActiveState;
+	FRagdollRepState ActiveState;
 
 	//~ Infrastructure Bindings
 	TWeakObjectPtr<ACharacter> Character;
@@ -488,16 +527,29 @@ private:
 	UPROPERTY(Transient)
 	FActorComponentTickFunction BodyPrePhysicsTick;
 
+	UPROPERTY(Transient)
+	FActorComponentTickFunction BodyFrameTick;
+
 	//~ Grouped Runtime State
-	FSavedMeshBodyState SavedMeshState;
+	TSharedPtr<FSavedMeshBodyState> SavedMeshState;
 	FBodyExecutionSession BodySessionState;
 	FRecoveryHoldSnapshot RecoveryHold;
 	FRestartPoseCache RestartPose;
+	FRecoveryPredictionState RecoveryPrediction;
 	FBodyStartFailureRecord BodyStartFailure;
 	FExternalTransitionTracker TransitionTracker;
 
+	struct FAnimationInputState
+	{
+		int32 Session = 0;
+		float RollAmount = 0.f;
+		ERagdollInjuryState InjuryState = ERagdollInjuryState::None;
+	};
+	FAnimationInputState AnimationInput;
+	bool bUpdatingRagdollPresentation = false;
+
 	//~ Local Session & Reentrancy Guards
-	EIMGRagdollBodyIssue BodyIssue = EIMGRagdollBodyIssue::None;
+	ERagdollBodyIssue BodyIssue = ERagdollBodyIssue::None;
 	uint16 BodyIssueSession = 0;
 	uint16 LocalSession = 0;
 	uint16 OwnedSession = 0;

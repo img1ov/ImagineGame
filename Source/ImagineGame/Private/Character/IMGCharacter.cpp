@@ -2,6 +2,9 @@
 
 #include "Character/IMGCharacter.h"
 
+#include "Animation/PoseSnapshot.h"
+#include "Engine/SkeletalMesh.h"
+
 #include "IMGGameplayTags.h"
 #include "IMGLogChannels.h"
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
@@ -123,6 +126,49 @@ bool FSharedRepMovement::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool
 
 	bOutSuccess &= !Ar.IsError();
 	return true;
+}
+
+void UIMGCharacterMeshComponent::RebaseFinalizedPose(const FTransform& PreviousComponentTransform, const FPoseSnapshot* Snapshot)
+{
+	check(IsInGameThread());
+	if (GetNumComponentSpaceTransforms() == 0 || !PreviousComponentTransform.IsValid() || !GetComponentTransform().IsValid()
+		|| (!Snapshot && PreviousComponentTransform.Equals(GetComponentTransform())))
+	{
+		return;
+	}
+	if (Snapshot && (!Snapshot->bIsValid || !GetSkeletalMeshAsset()
+		|| Snapshot->SkeletalMeshName != GetSkeletalMeshAsset()->GetFName()
+		|| Snapshot->LocalTransforms.Num() != GetNumComponentSpaceTransforms()))
+	{
+		return;
+	}
+	// A pending evaluation belongs to the previous frame; do not dispatch its events during a pose handoff.
+	HandleExistingParallelEvaluationTask(/*bBlockOnTask=*/true, /*bPerformPostAnimEvaluation=*/false);
+	TArray<FTransform>& RebasedPose = GetEditableComponentSpaceTransforms();
+	RebasedPose = GetComponentSpaceTransforms();
+	if (Snapshot)
+	{
+		const FReferenceSkeleton& Skeleton = GetSkeletalMeshAsset()->GetRefSkeleton();
+		for (int32 Index = 0; Index < RebasedPose.Num(); ++Index)
+		{
+			const int32 Parent = Skeleton.GetParentIndex(Index);
+			RebasedPose[Index] = Parent == INDEX_NONE ? Snapshot->LocalTransforms[Index]
+				: Snapshot->LocalTransforms[Index] * RebasedPose[Parent];
+		}
+	}
+	for (FTransform& Bone : RebasedPose)
+	{
+		Bone = (Bone * PreviousComponentTransform).GetRelativeTransform(GetComponentTransform());
+		Bone.NormalizeRotation();
+	}
+	GetEditableBoneVisibilityStates() = GetBoneVisibilityStates();
+	bNeedToFlipSpaceBaseBuffers = true;
+	// Publish coordinates only. The skeletal override dispatches animation events, which were not evaluated here.
+	USkinnedMeshComponent::FinalizeBoneTransform();
+	InvalidateCachedBounds();
+	UpdateBounds();
+	MarkRenderTransformDirty();
+	MarkRenderDynamicDataDirty();
 }
 
 bool UIMGCharacterMeshComponent::MoveComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,

@@ -11,6 +11,21 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/ScopeExit.h"
 
+struct FRagdollPlacementContext
+{
+	FVector Origin = FVector::ZeroVector;
+	FVector Up = FVector::UpVector;
+	FQuat OriginRotation = FQuat::Identity;
+	FCollisionShape CapsuleShape;
+	float CapsuleRadius = 0.f;
+	ECollisionChannel Channel = ECC_Pawn;
+	FCollisionQueryParams Query;
+	FCollisionResponseParams Responses;
+	FVector BodyLocation = FVector::ZeroVector;
+	bool bHasBodyTarget = false;
+	bool bOriginOverlapping = false;
+};
+
 namespace IMGRagdollMode
 {
 	constexpr float UpAlignmentCosThreshold = 0.999f;
@@ -19,6 +34,10 @@ namespace IMGRagdollMode
 	constexpr float FloorCheckExtraDistance = 0.1f;
 	constexpr float MaxDebugDuration = 10.0f;
 	constexpr int32 FloorSweepLiftSteps = 4;
+	constexpr float FirstMoveFollowTime = 0.1f;
+	constexpr float LongFollowRadiusMultiplier = 1.5f;
+	constexpr float FollowPathLiftRadiusMultiplier = 0.5f;
+	constexpr float GroundObstructionMinUpDot = 0.5f;
 
 #if ENABLE_DRAW_DEBUG
 	TAutoConsoleVariable<int32> DebugDraw(
@@ -55,7 +74,7 @@ namespace IMGRagdollMode
 	void DrawPlacement(
 		const UIMGCharacterMovementComponent& Movement,
 		const FTransform& Transform,
-		EIMGRagdollIssue Issue,
+		ERagdollIssue Issue,
 		const FVector& BodyLocalOffset = FVector::ZeroVector)
 	{
 		const ACharacter* Character = Movement.GetCharacterOwner();
@@ -66,7 +85,7 @@ namespace IMGRagdollMode
 
 		const UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
 		const float Duration = FMath::Clamp(DebugDuration.GetValueOnGameThread(), 0.0f, MaxDebugDuration);
-		const FColor Color = Issue == EIMGRagdollIssue::None ? FColor::Green : FColor::Red;
+		const FColor Color = Issue == ERagdollIssue::None ? FColor::Green : FColor::Red;
 		DrawDebugCapsule(
 			Movement.GetWorld(),
 			Transform.GetLocation(),
@@ -78,7 +97,7 @@ namespace IMGRagdollMode
 			Duration);
 		DrawDebugLine(Movement.GetWorld(), Capsule->GetComponentLocation(), Transform.GetLocation(), Color, false, Duration);
 
-		const FIMGRagdollMovementInput Target = Movement.GetRagdollMovementInput();
+		const FRagdollMovementInput Target = Movement.GetRagdollMovementInput();
 		if (Target.IsValid()
 			&& Target.Session == Movement.GetRagdollMovementSession()
 			&& !BodyLocalOffset.ContainsNaN()
@@ -100,13 +119,13 @@ namespace IMGRagdollMode
 				*GetNameSafe(Movement.GetOwner()),
 				static_cast<int32>(Character->GetLocalRole()),
 				Movement.GetRagdollMovementSession(),
-				*StaticEnum<EIMGRagdollIssue>()->GetNameStringByValue(static_cast<int64>(Issue))),
+				*StaticEnum<ERagdollIssue>()->GetNameStringByValue(static_cast<int64>(Issue))),
 			nullptr,
 			Color,
 			Duration);
 	}
 
-	void DrawFollowIssue(const UIMGCharacterMovementComponent& Movement, const FVector& Target, EIMGRagdollIssue Issue)
+	void DrawFollowIssue(const UIMGCharacterMovementComponent& Movement, const FVector& Target, ERagdollIssue Issue)
 	{
 		const ACharacter* Character = Movement.GetCharacterOwner();
 		if (DebugDraw.GetValueOnGameThread() < 1 || !IsValid(Character) || Character->bClientUpdating)
@@ -125,39 +144,39 @@ namespace IMGRagdollMode
 				*GetNameSafe(Movement.GetOwner()),
 				static_cast<int32>(Character->GetLocalRole()),
 				Movement.GetRagdollMovementSession(),
-				*StaticEnum<EIMGRagdollIssue>()->GetNameStringByValue(static_cast<int64>(Issue))),
+				*StaticEnum<ERagdollIssue>()->GetNameStringByValue(static_cast<int64>(Issue))),
 			nullptr,
 			FColor::Red,
 			0.0f);
 	}
 #endif
 
-	EIMGRagdollIssue ResolveInputIssue(const FIMGRagdollMovementInput& Input, uint16 ExpectedSession)
+	ERagdollIssue ResolveInputIssue(const FRagdollMovementInput& Input, uint16 ExpectedSession)
 	{
 		if (Input.Session != 0 && Input.Session != ExpectedSession)
 		{
-			return EIMGRagdollIssue::SessionMismatch;
+			return ERagdollIssue::SessionMismatch;
 		}
-		if (Input.Status == EIMGRagdollTargetStatus::Expired)
+		if (Input.Status == ERagdollTargetStatus::Expired)
 		{
-			return EIMGRagdollIssue::ExpiredTarget;
+			return ERagdollIssue::ExpiredTarget;
 		}
-		return Input.Status == EIMGRagdollTargetStatus::Ready
-			? EIMGRagdollIssue::InvalidTarget
-			: EIMGRagdollIssue::MissingTarget;
+		return Input.Status == ERagdollTargetStatus::Ready
+			? ERagdollIssue::InvalidTarget
+			: ERagdollIssue::MissingTarget;
 	}
 
-	int32 GetPlacementIssuePriority(EIMGRagdollIssue Issue)
+	int32 GetPlacementIssuePriority(ERagdollIssue Issue)
 	{
 		switch (Issue)
 		{
-		case EIMGRagdollIssue::PlacementPathBlocked:
+		case ERagdollIssue::PlacementPathBlocked:
 			return 4;
-		case EIMGRagdollIssue::PlacementBlocked:
+		case ERagdollIssue::PlacementBlocked:
 			return 3;
-		case EIMGRagdollIssue::UnwalkableFloor:
+		case ERagdollIssue::UnwalkableFloor:
 			return 2;
-		case EIMGRagdollIssue::NoFloor:
+		case ERagdollIssue::NoFloor:
 			return 1;
 		default:
 			return 0;
@@ -168,7 +187,7 @@ namespace IMGRagdollMode
 		const FVector& Origin,
 		const FVector& Forward,
 		const FVector& Right,
-		const FIMGRagdollSettings& Settings,
+		const FRagdollSettings& Settings,
 		int32 Index)
 	{
 		if (Index == 0)
@@ -187,9 +206,9 @@ namespace IMGRagdollMode
 bool FIMGCustomMovementMode_Ragdoll::ResolveWalkableFloorPosition(
 	const UIMGCharacterMovementComponent& Movement, const FQuat& Rotation,
 	const FCollisionQueryParams& Query, const FCollisionResponseParams& Responses,
-	FVector& InOutPosition, EIMGRagdollIssue& OutIssue) const
+	FVector& InOutPosition, ERagdollIssue& OutIssue) const
 {
-	const FIMGRagdollSettings& Settings = Movement.GetRagdollMovementState().Settings;
+	const FRagdollSettings& Settings = Movement.GetRagdollMovementState().Settings;
 	const UCapsuleComponent* Capsule = Movement.CharacterOwner->GetCapsuleComponent();
 	const FVector Up = -Movement.GetGravityDirection();
 	const float Radius = Capsule->GetScaledCapsuleRadius();
@@ -216,18 +235,18 @@ bool FIMGCustomMovementMode_Ragdoll::ResolveWalkableFloorPosition(
 
 	if (!bHitGround)
 	{
-		OutIssue = EIMGRagdollIssue::NoFloor;
+		OutIssue = ERagdollIssue::NoFloor;
 		return false;
 	}
 	if (!Movement.IsWalkable(Ground))
 	{
-		OutIssue = EIMGRagdollIssue::UnwalkableFloor;
+		OutIssue = ERagdollIssue::UnwalkableFloor;
 		return false;
 	}
 
 	const FVector SurfaceCenter = Ground.ImpactPoint + Up * HalfHeight;
 	const float Clearance = Settings.GetEffectiveFloorClearance(UCharacterMovementComponent::MAX_FLOOR_DIST);
-	OutIssue = EIMGRagdollIssue::PlacementBlocked;
+	OutIssue = ERagdollIssue::PlacementBlocked;
 
 	for (int32 Lift = 0; Lift <= IMGRagdollMode::FloorSweepLiftSteps; ++Lift)
 	{
@@ -311,7 +330,7 @@ void FIMGCustomMovementMode_Ragdoll::NormalizeStance(UIMGCharacterMovementCompon
 		if (Movement.HasValidData() && IsValid(Mesh) && bAttachedMesh
 			&& Mesh == Movement.CharacterOwner->GetMesh() && Mesh->GetAttachParent() == Capsule)
 		{
-			Mesh->SetWorldTransform(EntryMeshWorld, false, nullptr, ETeleportType::TeleportPhysics);
+			Mesh->SetWorldTransform(EntryMeshWorld, false, nullptr, ETeleportType::None);
 		}
 		if (Movement.ClientPredictionData)
 		{
@@ -361,7 +380,7 @@ void FIMGCustomMovementMode_Ragdoll::Exit(UIMGCharacterMovementComponent& Moveme
 	}
 
 	bOwnsCapsuleCollision = false;
-	Input = FIMGRagdollMovementInput();
+	Input = FRagdollMovementInput();
 	if (!Movement.IsRagdollRecovering())
 	{
 		ReleaseOrientation(Movement);
@@ -380,8 +399,80 @@ void FIMGCustomMovementMode_Ragdoll::ReleaseOrientation(UIMGCharacterMovementCom
 	bOwnsOrientation = false;
 }
 
+bool FIMGCustomMovementMode_Ragdoll::IsFollowPathBlocked(
+	const UIMGCharacterMovementComponent& Movement,
+	const FVector& PreviousPelvis, const FVector& PelvisLocation) const
+{
+	const UCapsuleComponent* Capsule = Movement.CharacterOwner->GetCapsuleComponent();
+	const ECollisionChannel Channel = Capsule->GetCollisionObjectType();
+	const FVector Up = -Movement.GetGravityDirection();
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(IMGRagdollFollow), false, Movement.CharacterOwner.Get());
+	FCollisionResponseParams Responses;
+	Movement.InitCollisionParams(Query, Responses);
+	Responses = FCollisionResponseParams(SavedResponses);
+	FHitResult Obstruction;
+	const bool bBlocked = Movement.GetWorld()->LineTraceSingleByChannel(
+		Obstruction, PreviousPelvis, PelvisLocation, Channel, Query, Responses);
+	if (!bBlocked || Obstruction.bStartPenetrating
+		|| FVector::DotProduct(Obstruction.ImpactNormal, Up) < IMGRagdollMode::GroundObstructionMinUpDot
+		|| FVector::DistSquared(PreviousPelvis, PelvisLocation)
+			<= FMath::Square(Capsule->GetScaledCapsuleRadius() * IMGRagdollMode::LongFollowRadiusMultiplier))
+	{
+		return bBlocked;
+	}
+	// Only a long, floor-obstructed chord can retry above the ground. Both lift segments must be clear.
+	const FVector Lift = Up * Capsule->GetScaledCapsuleRadius() * IMGRagdollMode::FollowPathLiftRadiusMultiplier;
+	return Movement.GetWorld()->LineTraceSingleByChannel(
+		Obstruction, PreviousPelvis, PreviousPelvis + Lift, Channel, Query, Responses)
+		|| Movement.GetWorld()->LineTraceSingleByChannel(
+			Obstruction, PreviousPelvis + Lift, PelvisLocation + Lift, Channel, Query, Responses)
+		|| Movement.GetWorld()->LineTraceSingleByChannel(
+			Obstruction, PelvisLocation + Lift, PelvisLocation, Channel, Query, Responses);
+}
+
+bool FIMGCustomMovementMode_Ragdoll::ValidateFollowTarget(
+	const UIMGCharacterMovementComponent& Movement,
+	const FRagdollRepState& State,
+	FVector& OutPelvisLocation,
+	FVector& OutTargetLocation,
+	ERagdollIssue& OutIssue) const
+{
+	OutPelvisLocation = Movement.UpdatedComponent->GetComponentLocation();
+	OutTargetLocation = OutPelvisLocation;
+	if (State.Phase != ERagdollPhase::Simulating || Input.Session != State.Session || !Input.IsValid()
+		|| FMath::Abs(Input.CapsuleHeightOffset) > Movement.CharacterOwner->GetCapsuleComponent()->GetScaledCapsuleHalfHeight())
+	{
+		OutIssue = IMGRagdollMode::ResolveInputIssue(Input, State.Session);
+		return false;
+	}
+
+	const FRagdollSettings& Settings = State.Settings;
+	const FVector OldLocation = Movement.UpdatedComponent->GetComponentLocation();
+	OutPelvisLocation = FRepMovement::RebaseOntoLocalOrigin(Input.PelvisLocation, &Movement);
+	if (FVector::DistSquared(OutPelvisLocation, OldLocation) > FMath::Square(FMath::Max(1.0f, Settings.MaxTargetDistance)))
+	{
+		OutTargetLocation = OutPelvisLocation;
+		OutIssue = ERagdollIssue::TargetTooFar;
+		return false;
+	}
+
+	const FVector Up = -Movement.GetGravityDirection();
+	OutTargetLocation = OutPelvisLocation + Up * Input.CapsuleHeightOffset;
+	if (Settings.bValidateTargetPath
+		&& IsFollowPathBlocked(Movement, OldLocation - Up * Input.CapsuleHeightOffset, OutPelvisLocation))
+	{
+		OutIssue = ERagdollIssue::TargetPathBlocked;
+		return false;
+	}
+
+	OutIssue = ERagdollIssue::None;
+	return true;
+}
+
 void FIMGCustomMovementMode_Ragdoll::Simulate(UIMGCharacterMovementComponent& Movement, float DeltaTime)
 {
+	const bool bFirstAcceptedMove = Movement.RagdollRuntime.bFirstAcceptedMove;
+	Movement.RagdollRuntime.bFirstAcceptedMove = false;
 	if (DeltaTime < UCharacterMovementComponent::MIN_TICK_TIME || !Movement.HasValidData())
 	{
 		return;
@@ -423,64 +514,25 @@ void FIMGCustomMovementMode_Ragdoll::Simulate(UIMGCharacterMovementComponent& Mo
 		Input = Movement.GetRagdollMovementInput();
 	}
 
-	const FIMGRagdollRepState& State = Movement.GetRagdollSimulationState();
-	if (State.Phase != EIMGRagdollPhase::Simulating || Input.Session != State.Session || !Input.IsValid()
-		|| FMath::Abs(Input.CapsuleHeightOffset) > Movement.CharacterOwner->GetCapsuleComponent()->GetScaledCapsuleHalfHeight())
+	const FRagdollRepState& State = Movement.GetRagdollSimulationState();
+	FVector PelvisLocation;
+	FVector TargetLocation;
+	ERagdollIssue FollowIssue = ERagdollIssue::None;
+	if (!ValidateFollowTarget(Movement, State, PelvisLocation, TargetLocation, FollowIssue))
 	{
-		const EIMGRagdollIssue Issue = IMGRagdollMode::ResolveInputIssue(Input, State.Session);
 		Movement.Velocity = FVector::ZeroVector;
-		Movement.SetRagdollMovementIssue(Issue);
-		Movement.PublishRagdollBodyReference(FVector::ZeroVector, Issue);
+		Movement.SetRagdollMovementIssue(FollowIssue);
+		Movement.PublishRagdollBodyReference(FVector::ZeroVector, FollowIssue);
 #if ENABLE_DRAW_DEBUG
-		IMGRagdollMode::DrawFollowIssue(Movement, Movement.UpdatedComponent->GetComponentLocation(), Issue);
+		IMGRagdollMode::DrawFollowIssue(Movement, TargetLocation, FollowIssue);
 #endif
 		return;
 	}
 
-	const FIMGRagdollSettings& Settings = State.Settings;
+	const FRagdollSettings& Settings = State.Settings;
 	const uint16 Session = State.Session;
 	const uint16 Revision = State.Revision;
 	const FVector OldLocation = Movement.UpdatedComponent->GetComponentLocation();
-	const FVector PelvisLocation = FRepMovement::RebaseOntoLocalOrigin(Input.PelvisLocation, &Movement);
-	if (FVector::DistSquared(PelvisLocation, OldLocation) > FMath::Square(FMath::Max(1.0f, Settings.MaxTargetDistance)))
-	{
-		Movement.Velocity = FVector::ZeroVector;
-		Movement.SetRagdollMovementIssue(EIMGRagdollIssue::TargetTooFar);
-		Movement.PublishRagdollBodyReference(FVector::ZeroVector, EIMGRagdollIssue::TargetTooFar);
-#if ENABLE_DRAW_DEBUG
-		IMGRagdollMode::DrawFollowIssue(Movement, PelvisLocation, EIMGRagdollIssue::TargetTooFar);
-#endif
-		return;
-	}
-
-	const FVector Up = -Movement.GetGravityDirection();
-	FCollisionQueryParams Query(SCENE_QUERY_STAT(IMGRagdollFollow), false, Movement.CharacterOwner.Get());
-	FCollisionResponseParams Responses;
-	Movement.InitCollisionParams(Query, Responses);
-	Responses = FCollisionResponseParams(SavedResponses);
-
-	const FVector TargetLocation = PelvisLocation + Up * Input.CapsuleHeightOffset;
-
-	if (Settings.bValidateTargetPath)
-	{
-		FHitResult Obstruction;
-		if (Movement.GetWorld()->LineTraceSingleByChannel(
-			Obstruction,
-			OldLocation - Up * Input.CapsuleHeightOffset,
-			PelvisLocation,
-			Movement.CharacterOwner->GetCapsuleComponent()->GetCollisionObjectType(),
-			Query,
-			Responses))
-		{
-			Movement.Velocity = FVector::ZeroVector;
-			Movement.SetRagdollMovementIssue(EIMGRagdollIssue::TargetPathBlocked);
-			Movement.PublishRagdollBodyReference(FVector::ZeroVector, EIMGRagdollIssue::TargetPathBlocked);
-#if ENABLE_DRAW_DEBUG
-			IMGRagdollMode::DrawFollowIssue(Movement, TargetLocation, EIMGRagdollIssue::TargetPathBlocked);
-#endif
-			return;
-		}
-	}
 
 #if ENABLE_DRAW_DEBUG
 	if (IMGRagdollMode::DebugDraw.GetValueOnGameThread() > 0 && !Movement.CharacterOwner->bClientUpdating)
@@ -490,8 +542,9 @@ void FIMGCustomMovementMode_Ragdoll::Simulate(UIMGCharacterMovementComponent& Mo
 	}
 #endif
 
-	Movement.SetRagdollMovementIssue(EIMGRagdollIssue::None);
-	const FVector Delta = (TargetLocation - OldLocation).GetClampedToMaxSize(FMath::Max(1.0f, Settings.MaxFollowSpeed) * DeltaTime);
+	Movement.SetRagdollMovementIssue(ERagdollIssue::None);
+	const float FollowTime = bFirstAcceptedMove ? FMath::Max(DeltaTime, IMGRagdollMode::FirstMoveFollowTime) : DeltaTime;
+	const FVector Delta = (TargetLocation - OldLocation).GetClampedToMaxSize(FMath::Max(1.0f, Settings.MaxFollowSpeed) * FollowTime);
 	// Free-body heading is an input/recovery fact, not an instruction to rotate the capsule and its waiting mesh.
 	FHitResult Hit;
 	Movement.MoveUpdatedComponent(Delta, Movement.UpdatedComponent->GetComponentQuat(), false, &Hit);
@@ -502,7 +555,8 @@ void FIMGCustomMovementMode_Ragdoll::Simulate(UIMGCharacterMovementComponent& Mo
 		return;
 	}
 
-	Movement.Velocity = (Movement.UpdatedComponent->GetComponentLocation() - OldLocation) / DeltaTime;
+	// Admission catches up position without advertising that rebase as an unbounded physical velocity.
+	Movement.Velocity = (Movement.UpdatedComponent->GetComponentLocation() - OldLocation) / FollowTime;
 	if (UIMGCharacterMovementComponent::GetMovementNetDiagnosticsLevel() >= 2)
 	{
 		UE_LOG(LogIMGMovementNet, Log,
@@ -517,13 +571,13 @@ void FIMGCustomMovementMode_Ragdoll::Simulate(UIMGCharacterMovementComponent& Mo
 	// Preserve the body-to-capsule offset after speed/plane constraints; never publish an unreachable raw target.
 	Movement.PublishRagdollBodyReference(
 		PelvisLocation + Movement.UpdatedComponent->GetComponentLocation() - TargetLocation,
-		EIMGRagdollIssue::None);
+		ERagdollIssue::None);
 }
 
 bool FIMGCustomMovementMode_Ragdoll::FindRecoveryTransform(
 	const UIMGCharacterMovementComponent& Movement,
 	FTransform& OutTransform,
-	EIMGRagdollIssue& OutIssue,
+	ERagdollIssue& OutIssue,
 	const FVector& BodyLocalOffset) const
 {
 	return FindPlacement(Movement, true, OutTransform, OutIssue, BodyLocalOffset);
@@ -532,47 +586,16 @@ bool FIMGCustomMovementMode_Ragdoll::FindRecoveryTransform(
 bool FIMGCustomMovementMode_Ragdoll::FindExitTransform(
 	const UIMGCharacterMovementComponent& Movement,
 	FTransform& OutTransform,
-	EIMGRagdollIssue& OutIssue) const
+	ERagdollIssue& OutIssue) const
 {
 	return FindPlacement(Movement, false, OutTransform, OutIssue, FVector::ZeroVector);
-}
-
-bool FIMGCustomMovementMode_Ragdoll::ValidateRecoveryTransform(
-	const UIMGCharacterMovementComponent& Movement,
-	const FTransform& Transform,
-	EIMGRagdollIssue& OutIssue,
-	const FVector& BodyLocalOffset) const
-{
-	const bool bValid = ValidatePlacement(Movement, Transform, true, OutIssue, BodyLocalOffset);
-#if ENABLE_DRAW_DEBUG
-	if (Movement.HasValidData() && !Transform.ContainsNaN())
-	{
-		IMGRagdollMode::DrawPlacement(Movement, Transform, OutIssue, BodyLocalOffset);
-	}
-#endif
-	return bValid;
-}
-
-bool FIMGCustomMovementMode_Ragdoll::ValidateExitTransform(
-	const UIMGCharacterMovementComponent& Movement,
-	const FTransform& Transform,
-	EIMGRagdollIssue& OutIssue) const
-{
-	const bool bValid = ValidatePlacement(Movement, Transform, false, OutIssue, FVector::ZeroVector);
-#if ENABLE_DRAW_DEBUG
-	if (Movement.HasValidData() && !Transform.ContainsNaN())
-	{
-		IMGRagdollMode::DrawPlacement(Movement, Transform, OutIssue);
-	}
-#endif
-	return bValid;
 }
 
 bool FIMGCustomMovementMode_Ragdoll::ValidateTransitionTransform(
 	const UIMGCharacterMovementComponent& Movement,
 	const FTransform& Transform,
 	bool bRequireFloor,
-	EIMGRagdollIssue& OutIssue,
+	ERagdollIssue& OutIssue,
 	const FVector& BodyLocalOffset) const
 {
 	return ValidatePlacement(Movement, Transform, bRequireFloor, OutIssue, BodyLocalOffset);
@@ -581,9 +604,9 @@ bool FIMGCustomMovementMode_Ragdoll::ValidateTransitionTransform(
 bool FIMGCustomMovementMode_Ragdoll::GetBodyLocation(
 	const UIMGCharacterMovementComponent& Movement,
 	FVector& OutLocation,
-	EIMGRagdollIssue& OutIssue) const
+	ERagdollIssue& OutIssue) const
 {
-	const FIMGRagdollMovementInput PlacementInput = Movement.GetRagdollMovementInput();
+	const FRagdollMovementInput PlacementInput = Movement.GetRagdollMovementInput();
 	const uint16 ExpectedSession = Movement.GetRagdollMovementState().Session;
 	if (!PlacementInput.IsValid() || PlacementInput.Session != ExpectedSession)
 	{
@@ -595,22 +618,21 @@ bool FIMGCustomMovementMode_Ragdoll::GetBodyLocation(
 	if (FVector::DistSquared(OutLocation, Movement.UpdatedComponent->GetComponentLocation())
 		> FMath::Square(Movement.GetRagdollMovementState().Settings.MaxTargetDistance))
 	{
-		OutIssue = EIMGRagdollIssue::TargetTooFar;
+		OutIssue = ERagdollIssue::TargetTooFar;
 		return false;
 	}
 
-	OutIssue = EIMGRagdollIssue::None;
+	OutIssue = ERagdollIssue::None;
 	return true;
 }
 
-bool FIMGCustomMovementMode_Ragdoll::ValidatePlacement(
+bool FIMGCustomMovementMode_Ragdoll::ValidatePlacementInput(
 	const UIMGCharacterMovementComponent& Movement,
 	const FTransform& Transform,
-	bool bRequireFloor,
-	EIMGRagdollIssue& OutIssue,
+	ERagdollIssue& OutIssue,
 	const FVector& BodyLocalOffset) const
 {
-	OutIssue = EIMGRagdollIssue::Unavailable;
+	OutIssue = ERagdollIssue::Unavailable;
 	if (!Movement.HasValidData()
 		|| !bOwnsCapsuleCollision
 		|| Movement.UpdatedComponent != Movement.CharacterOwner->GetCapsuleComponent())
@@ -618,14 +640,7 @@ bool FIMGCustomMovementMode_Ragdoll::ValidatePlacement(
 		return false;
 	}
 
-	FVector BodyLocation;
-	const bool bHasBodyTarget = GetBodyLocation(Movement, BodyLocation, OutIssue);
-	if (bRequireFloor && !bHasBodyTarget)
-	{
-		return false;
-	}
-
-	OutIssue = EIMGRagdollIssue::InvalidTarget;
+	OutIssue = ERagdollIssue::InvalidTarget;
 	const FVector Up = -Movement.GetGravityDirection();
 	if (Transform.ContainsNaN()
 		|| !Transform.GetRotation().IsNormalized()
@@ -635,8 +650,8 @@ bool FIMGCustomMovementMode_Ragdoll::ValidatePlacement(
 		return false;
 	}
 
-	const FIMGRagdollSettings& Settings = Movement.GetRagdollMovementState().Settings;
-	if (BodyLocalOffset.ContainsNaN() || BodyLocalOffset.SizeSquared() > FMath::Square(Settings.MaxTargetDistance))
+	const FRagdollSettings& Settings = Movement.GetRagdollMovementState().Settings;
+	if (!Settings.IsValid() || BodyLocalOffset.ContainsNaN() || BodyLocalOffset.SizeSquared() > FMath::Square(Settings.MaxTargetDistance))
 	{
 		return false;
 	}
@@ -650,82 +665,130 @@ bool FIMGCustomMovementMode_Ragdoll::ValidatePlacement(
 		return false;
 	}
 
-	const UCapsuleComponent* Capsule = Movement.CharacterOwner->GetCapsuleComponent();
-	const FCollisionShape Shape = FCollisionShape::MakeCapsule(
-		Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
-	FCollisionQueryParams Query(SCENE_QUERY_STAT(IMGRagdollPlacement), false, Movement.CharacterOwner.Get());
-	FCollisionResponseParams Responses;
-	Movement.InitCollisionParams(Query, Responses);
-	Responses = FCollisionResponseParams(SavedResponses);
-	const ECollisionChannel Channel = Capsule->GetCollisionObjectType();
+	OutIssue = ERagdollIssue::None;
+	return true;
+}
 
-	OutIssue = EIMGRagdollIssue::PlacementBlocked;
-	if (Movement.GetWorld()->OverlapBlockingTestByChannel(
-		Transform.GetLocation(), Transform.GetRotation(), Channel, Shape, Query, Responses))
+bool FIMGCustomMovementMode_Ragdoll::ValidatePlacementWithContext(
+	const UIMGCharacterMovementComponent& Movement,
+	const FRagdollPlacementContext& Context,
+	const FTransform& Transform,
+	bool bRequireFloor,
+	bool bSkipFloorSweep,
+	ERagdollIssue& OutIssue,
+	const FVector& BodyLocalOffset) const
+{
+	if (!ValidatePlacementInput(Movement, Transform, OutIssue, BodyLocalOffset))
+	{
+		return false;
+	}
+	if (bRequireFloor && !Context.bHasBodyTarget)
 	{
 		return false;
 	}
 
-	if (bRequireFloor)
+	UWorld* World = Movement.GetWorld();
+	OutIssue = ERagdollIssue::PlacementBlocked;
+	if (World->OverlapBlockingTestByChannel(
+		Transform.GetLocation(), Transform.GetRotation(), Context.Channel, Context.CapsuleShape, Context.Query, Context.Responses))
+	{
+		return false;
+	}
+
+	if (bRequireFloor && !bSkipFloorSweep)
 	{
 		FHitResult Floor;
-		OutIssue = EIMGRagdollIssue::NoFloor;
+		OutIssue = ERagdollIssue::NoFloor;
 		const FVector FloorTraceEnd = Transform.GetLocation()
-			- Up * (UCharacterMovementComponent::MAX_FLOOR_DIST + IMGRagdollMode::FloorCheckExtraDistance);
-		if (!Movement.GetWorld()->SweepSingleByChannel(
-			Floor, Transform.GetLocation(), FloorTraceEnd, Transform.GetRotation(), Channel, Shape, Query, Responses)
+			- Context.Up * (UCharacterMovementComponent::MAX_FLOOR_DIST + IMGRagdollMode::FloorCheckExtraDistance);
+		if (!World->SweepSingleByChannel(
+			Floor, Transform.GetLocation(), FloorTraceEnd, Transform.GetRotation(),
+			Context.Channel, Context.CapsuleShape, Context.Query, Context.Responses)
 			|| Floor.bStartPenetrating)
 		{
 			return false;
 		}
 
-		OutIssue = EIMGRagdollIssue::UnwalkableFloor;
+		OutIssue = ERagdollIssue::UnwalkableFloor;
 		if (!Movement.IsWalkable(Floor)
-			|| !Movement.IsWithinEdgeTolerance(Floor.Location, Floor.ImpactPoint, Capsule->GetScaledCapsuleRadius()))
+			|| !Movement.IsWithinEdgeTolerance(Floor.Location, Floor.ImpactPoint, Context.CapsuleRadius))
 		{
 			return false;
 		}
 	}
 
-	OutIssue = EIMGRagdollIssue::PlacementPathBlocked;
+	OutIssue = ERagdollIssue::PlacementPathBlocked;
 	FHitResult Obstruction;
-	if (bHasBodyTarget)
+	if (Context.bHasBodyTarget)
 	{
 		const FVector MatchedBodyLocation = Transform.TransformPosition(BodyLocalOffset);
-		if (Movement.GetWorld()->LineTraceSingleByChannel(Obstruction, BodyLocation, MatchedBodyLocation, Channel, Query, Responses)
-			|| Movement.GetWorld()->LineTraceSingleByChannel(Obstruction, MatchedBodyLocation, Transform.GetLocation(), Channel, Query, Responses))
+		if (World->LineTraceSingleByChannel(
+				Obstruction, Context.BodyLocation, MatchedBodyLocation, Context.Channel, Context.Query, Context.Responses)
+			|| World->LineTraceSingleByChannel(
+				Obstruction, MatchedBodyLocation, Transform.GetLocation(), Context.Channel, Context.Query, Context.Responses))
 		{
 			return false;
 		}
 	}
 
-	if (!Movement.GetWorld()->OverlapBlockingTestByChannel(Origin, Capsule->GetComponentQuat(), Channel, Shape, Query, Responses))
+	if (!Context.bOriginOverlapping)
 	{
-		if (Movement.GetWorld()->SweepSingleByChannel(
-			Obstruction, Origin, Transform.GetLocation(), Transform.GetRotation(), Channel, Shape, Query, Responses))
+		if (World->SweepSingleByChannel(
+			Obstruction, Context.Origin, Transform.GetLocation(), Transform.GetRotation(),
+			Context.Channel, Context.CapsuleShape, Context.Query, Context.Responses))
 		{
 			return false;
 		}
 	}
-	else if (!bHasBodyTarget)
+	else if (!Context.bHasBodyTarget)
 	{
 		// A penetrating capsule needs a current, reachable body target to escape locally.
 		return false;
 	}
 
-	OutIssue = EIMGRagdollIssue::None;
+	OutIssue = ERagdollIssue::None;
 	return true;
+}
+
+bool FIMGCustomMovementMode_Ragdoll::ValidatePlacement(
+	const UIMGCharacterMovementComponent& Movement, const FTransform& Transform,
+	bool bRequireFloor, ERagdollIssue& OutIssue, const FVector& BodyLocalOffset) const
+{
+	if (!ValidatePlacementInput(Movement, Transform, OutIssue, BodyLocalOffset))
+	{
+		return false;
+	}
+	FRagdollPlacementContext Context;
+	Context.bHasBodyTarget = GetBodyLocation(Movement, Context.BodyLocation, OutIssue);
+	if (bRequireFloor && !Context.bHasBodyTarget)
+	{
+		return false;
+	}
+	const UCapsuleComponent* Capsule = Movement.CharacterOwner->GetCapsuleComponent();
+	Context.Origin = Movement.UpdatedComponent->GetComponentLocation();
+	Context.Up = -Movement.GetGravityDirection();
+	Context.OriginRotation = Capsule->GetComponentQuat();
+	Context.CapsuleRadius = Capsule->GetScaledCapsuleRadius();
+	Context.CapsuleShape = FCollisionShape::MakeCapsule(Context.CapsuleRadius, Capsule->GetScaledCapsuleHalfHeight());
+	Context.Channel = Capsule->GetCollisionObjectType();
+	Context.Query = FCollisionQueryParams(SCENE_QUERY_STAT(IMGRagdollPlacement), false, Movement.CharacterOwner.Get());
+	Movement.InitCollisionParams(Context.Query, Context.Responses);
+	Context.Responses = FCollisionResponseParams(SavedResponses);
+	Context.bOriginOverlapping = Movement.GetWorld()->OverlapBlockingTestByChannel(
+		Context.Origin, Context.OriginRotation, Context.Channel, Context.CapsuleShape, Context.Query, Context.Responses);
+	return ValidatePlacementWithContext(
+		Movement, Context, Transform, bRequireFloor, /*bSkipFloorSweep=*/false, OutIssue, BodyLocalOffset);
 }
 
 bool FIMGCustomMovementMode_Ragdoll::FindPlacement(
 	const UIMGCharacterMovementComponent& Movement,
 	bool bRequireFloor,
 	FTransform& OutTransform,
-	EIMGRagdollIssue& OutIssue,
+	ERagdollIssue& OutIssue,
 	const FVector& BodyLocalOffset) const
 {
 	OutTransform = FTransform::Identity;
-	OutIssue = EIMGRagdollIssue::Unavailable;
+	OutIssue = ERagdollIssue::Unavailable;
 	if (!Movement.HasValidData()
 		|| !bOwnsCapsuleCollision
 		|| Movement.UpdatedComponent != Movement.CharacterOwner->GetCapsuleComponent())
@@ -733,21 +796,21 @@ bool FIMGCustomMovementMode_Ragdoll::FindPlacement(
 		return false;
 	}
 
-	const FIMGRagdollSettings& Settings = Movement.GetRagdollMovementState().Settings;
+	const FRagdollSettings& Settings = Movement.GetRagdollMovementState().Settings;
 	if (!Settings.IsValid())
 	{
 		return false;
 	}
 
-	OutIssue = EIMGRagdollIssue::InvalidTarget;
+	OutIssue = ERagdollIssue::InvalidTarget;
 	if (BodyLocalOffset.ContainsNaN() || BodyLocalOffset.SizeSquared() > FMath::Square(Settings.MaxTargetDistance))
 	{
 		return false;
 	}
 
-	FVector BodyLocation;
-	const bool bHasBodyLocation = GetBodyLocation(Movement, BodyLocation, OutIssue);
-	if (bRequireFloor && !bHasBodyLocation)
+	FRagdollPlacementContext Context;
+	Context.bHasBodyTarget = GetBodyLocation(Movement, Context.BodyLocation, OutIssue);
+	if (bRequireFloor && !Context.bHasBodyTarget)
 	{
 #if ENABLE_DRAW_DEBUG
 		IMGRagdollMode::DrawPlacement(Movement, Movement.UpdatedComponent->GetComponentTransform(), OutIssue, BodyLocalOffset);
@@ -755,46 +818,53 @@ bool FIMGCustomMovementMode_Ragdoll::FindPlacement(
 		return false;
 	}
 
-	const FVector Origin = Movement.UpdatedComponent->GetComponentLocation();
-	const FVector Up = -Movement.GetGravityDirection();
+	const UCapsuleComponent* Capsule = Movement.CharacterOwner->GetCapsuleComponent();
+	Context.Origin = Movement.UpdatedComponent->GetComponentLocation();
+	Context.Up = -Movement.GetGravityDirection();
+	Context.OriginRotation = Capsule->GetComponentQuat();
+	Context.CapsuleRadius = Capsule->GetScaledCapsuleRadius();
+	Context.CapsuleShape = FCollisionShape::MakeCapsule(Context.CapsuleRadius, Capsule->GetScaledCapsuleHalfHeight());
+	Context.Channel = Capsule->GetCollisionObjectType();
+	Context.Query = FCollisionQueryParams(SCENE_QUERY_STAT(IMGRagdollRecovery), false, Movement.CharacterOwner.Get());
+	Movement.InitCollisionParams(Context.Query, Context.Responses);
+	Context.Responses = FCollisionResponseParams(SavedResponses);
+	// Evaluate origin penetration once instead of repeating it for every ring candidate.
+	Context.bOriginOverlapping = Movement.GetWorld()->OverlapBlockingTestByChannel(
+		Context.Origin, Context.OriginRotation, Context.Channel, Context.CapsuleShape, Context.Query, Context.Responses);
+
 	FQuat Rotation = Movement.UpdatedComponent->GetComponentQuat();
-	const FIMGRagdollMovementInput PlacementInput = Movement.GetRagdollMovementInput();
+	const FRagdollMovementInput PlacementInput = Movement.GetRagdollMovementInput();
 	if (PlacementInput.IsValid() && PlacementInput.Session == Movement.GetRagdollMovementState().Session)
 	{
 		const FVector BodyForward = FVector::VectorPlaneProject(
-			FRotator(0.f, FRotator::DecompressAxisFromShort(PlacementInput.FacingYaw), 0.f).Vector(), Up).GetSafeNormal();
+			FRotator(0.f, FRotator::DecompressAxisFromShort(PlacementInput.FacingYaw), 0.f).Vector(), Context.Up).GetSafeNormal();
 		if (!BodyForward.IsNearlyZero())
 		{
-			Rotation = FRotationMatrix::MakeFromXZ(BodyForward, Up).ToQuat();
+			Rotation = FRotationMatrix::MakeFromXZ(BodyForward, Context.Up).ToQuat();
 		}
 	}
-	const FVector Forward = FVector::VectorPlaneProject(Rotation.GetForwardVector(), Up).GetSafeNormal();
-	const FVector Right = FVector::CrossProduct(Up, Forward);
-
-	FCollisionQueryParams Query(SCENE_QUERY_STAT(IMGRagdollRecovery), false, Movement.CharacterOwner.Get());
-	FCollisionResponseParams Responses;
-	Movement.InitCollisionParams(Query, Responses);
-	Responses = FCollisionResponseParams(SavedResponses);
+	const FVector Forward = FVector::VectorPlaneProject(Rotation.GetForwardVector(), Context.Up).GetSafeNormal();
+	const FVector Right = FVector::CrossProduct(Context.Up, Forward);
 
 	const int32 CandidateCount = Settings.RecoverySearchRadius > 0.0f
 		? 1 + Settings.RecoverySearchRings * Settings.RecoverySearchSamples
 		: 1;
 
-	EIMGRagdollIssue BestFailureIssue = EIMGRagdollIssue::None;
+	ERagdollIssue BestFailureIssue = ERagdollIssue::None;
 	int32 BestFailurePriority = -1;
 
 	for (int32 Index = 0; Index < CandidateCount; ++Index)
 	{
-		FVector Position = IMGRagdollMode::ComputeSearchCandidateOrigin(Origin, Forward, Right, Settings, Index);
-		EIMGRagdollIssue CandidateIssue = EIMGRagdollIssue::None;
+		FVector Position = IMGRagdollMode::ComputeSearchCandidateOrigin(Context.Origin, Forward, Right, Settings, Index);
+		ERagdollIssue CandidateIssue = ERagdollIssue::None;
 
 		FVector GroundedPosition = Position;
-		if (bHasBodyLocation)
+		if (Context.bHasBodyTarget)
 		{
-			GroundedPosition += Up * FMath::Max(0.0, FVector::DotProduct(BodyLocation - Position, Up));
+			GroundedPosition += Context.Up * FMath::Max(0.0, FVector::DotProduct(Context.BodyLocation - Position, Context.Up));
 		}
 		const bool bFoundFloor = ResolveWalkableFloorPosition(
-			Movement, Rotation, Query, Responses, GroundedPosition, CandidateIssue);
+			Movement, Rotation, Context.Query, Context.Responses, GroundedPosition, CandidateIssue);
 		if (bFoundFloor)
 		{
 			Position = GroundedPosition;
@@ -803,14 +873,15 @@ bool FIMGCustomMovementMode_Ragdoll::FindPlacement(
 
 		const FTransform Candidate(Rotation, Position);
 		const bool bValid = bCandidateReady
-			&& ValidatePlacement(Movement, Candidate, bRequireFloor, CandidateIssue, BodyLocalOffset);
+			&& ValidatePlacementWithContext(
+				Movement, Context, Candidate, bRequireFloor, /*bSkipFloorSweep=*/bFoundFloor, CandidateIssue, BodyLocalOffset);
 #if ENABLE_DRAW_DEBUG
 		IMGRagdollMode::DrawPlacement(Movement, Candidate, CandidateIssue, BodyLocalOffset);
 #endif
 		if (bValid)
 		{
 			OutTransform = Candidate;
-			OutIssue = EIMGRagdollIssue::None;
+			OutIssue = ERagdollIssue::None;
 			return true;
 		}
 
@@ -822,9 +893,9 @@ bool FIMGCustomMovementMode_Ragdoll::FindPlacement(
 		}
 	}
 
-	OutIssue = BestFailureIssue != EIMGRagdollIssue::None
+	OutIssue = BestFailureIssue != ERagdollIssue::None
 		? BestFailureIssue
-		: (bRequireFloor ? EIMGRagdollIssue::NoFloor : EIMGRagdollIssue::PlacementBlocked);
+		: (bRequireFloor ? ERagdollIssue::NoFloor : ERagdollIssue::PlacementBlocked);
 	return false;
 }
 
@@ -856,7 +927,7 @@ void FIMGCustomMovementMode_Ragdoll::ApplyRecoveryTransform(
 	}
 
 	Movement.bJustTeleported = true;
-	if (Movement.IsRagdollRecovering() || Movement.GetRagdollMovementState().EndReason == EIMGRagdollEndReason::Recovered)
+	if (Movement.IsRagdollRecovering() || Movement.GetRagdollMovementState().EndReason == ERagdollEndReason::Recovered)
 	{
 		Movement.Velocity = FVector::ZeroVector;
 	}

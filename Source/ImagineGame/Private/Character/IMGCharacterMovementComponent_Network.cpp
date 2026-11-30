@@ -8,7 +8,12 @@
 
 namespace IMGMovementNet
 {
-	constexpr double LocomotionPositionErrorTolerance = 5.0;
+	constexpr double LocomotionBasePositionTolerance = 6.0;
+	constexpr double LocomotionSpeedToleranceSeconds = 0.025;
+	constexpr double LocomotionMaxPositionTolerance = 18.0;
+	constexpr double AnimRootMotionPositionTolerance = 20.0;
+	constexpr double RagdollFollowPositionTolerance = 30.0;
+	constexpr double RagdollTargetToleranceFraction = 0.25;
 
 	static uint8 QuantizeInputMagnitude(const FVector& InputAcceleration, float MaxAcceleration)
 	{
@@ -20,7 +25,7 @@ namespace IMGMovementNet
 	}
 }
 
-void FIMGMovementRequestRuntime::ResetHistory()
+void FMovementRequestRuntime::ResetHistory()
 {
 	if (++Generation == 0)
 	{
@@ -38,6 +43,11 @@ void FIMGMovementRequestRuntime::ResetHistory()
 	ParameterHash = 0;
 	ContextTimeStamp = 0.f;
 	SimulationTimeRemaining = 0.f;
+	bPhysicsEntryPrepared = false;
+	PreparedPhysicsMode = 0;
+	PreparedVelocity = FVector::ZeroVector;
+	PreparedAcceleration = FVector::ZeroVector;
+	PreparedRotation = FQuat::Identity;
 	AdjustmentContext = FMovementSimulationContext();
 	AdjustmentGeneration = 0;
 	AdjustmentTimeStamp = 0.f;
@@ -57,8 +67,9 @@ public:
 	float SavedBrakingFriction = 0.f;
 	float SavedBrakingFrictionFactor = 0.f;
 	bool bSavedUseSeparateBrakingFriction = false;
-	FIMGRagdollMovementInput SavedRagdollInput;
-	FIMGRagdollRepState SavedRagdollState;
+	FRagdollMovementInput SavedRagdollInput;
+	FRagdollRepState SavedRagdollState;
+	uint32 SavedRecoveryPredictionAttempt = 0;
 	TArray<FMovementReplaySetup> SavedReplaySetups;
 	TArray<FMovementReplayRestore> ReplayRestores;
 
@@ -76,8 +87,9 @@ public:
 		SavedBrakingFriction = 0.f;
 		SavedBrakingFrictionFactor = 0.f;
 		bSavedUseSeparateBrakingFriction = false;
-		SavedRagdollInput = FIMGRagdollMovementInput();
-		SavedRagdollState = FIMGRagdollRepState();
+		SavedRagdollInput = FRagdollMovementInput();
+		SavedRagdollState = FRagdollRepState();
+		SavedRecoveryPredictionAttempt = 0;
 		SavedReplaySetups.Reset();
 		ReplayRestores.Reset();
 	}
@@ -97,12 +109,13 @@ public:
 			&& SavedMovementRequestGeneration == OtherMove->SavedMovementRequestGeneration
 			&& SavedMovementContext.Revision == OtherMove->SavedMovementContext.Revision
 			&& SavedMovementContext.HasSameParameters(OtherMove->SavedMovementContext)
+			&& SavedMovementContext.SimulationState == OtherMove->SavedMovementContext.SimulationState
 			&& SavedRagdollInput.Session == 0 && OtherMove->SavedRagdollInput.Session == 0
 			&& SavedRagdollState.Session == OtherMove->SavedRagdollState.Session
 			&& SavedRagdollState.Revision == OtherMove->SavedRagdollState.Revision
 			&& SavedRagdollState.Phase == OtherMove->SavedRagdollState.Phase
 			&& SavedStance == OtherMove->SavedStance && SavedInputMagnitude == OtherMove->SavedInputMagnitude
-			&& SavedMovementParameters.Equals(OtherMove->SavedMovementParameters, bSavedHasMovementRequest)
+			&& (bSavedHasMovementRequest || SavedMovementParameters.Equals(OtherMove->SavedMovementParameters, false))
 			&& SavedBrakingFriction == OtherMove->SavedBrakingFriction
 			&& SavedBrakingFrictionFactor == OtherMove->SavedBrakingFrictionFactor
 			&& bSavedUseSeparateBrakingFriction == OtherMove->bSavedUseSeparateBrakingFriction
@@ -140,7 +153,7 @@ public:
 	{
 		FSavedMove_Character::SetMoveFor(Character, InDeltaTime, NewAccel, ClientData);
 		UIMGCharacterMovementComponent* Movement = CastChecked<UIMGCharacterMovementComponent>(Character->GetCharacterMovement());
-		FIMGMovementRequestRuntime& Runtime = Movement->MovementRequestRuntime;
+		FMovementRequestRuntime& Runtime = Movement->MovementRequestRuntime;
 
 		SavedReplaySetups.Reset();
 		Movement->MovementReplayCapture.Broadcast(*this, SavedReplaySetups);
@@ -166,16 +179,17 @@ public:
 		bSavedUseSeparateBrakingFriction = Movement->bUseSeparateBrakingFriction;
 		SavedStance = Movement->GetDesiredStance();
 		SavedRagdollState = Movement->ActiveRagdollState;
+		SavedRecoveryPredictionAttempt = Movement->RagdollRuntime.RecoveryPredictionAttempt;
 		SavedRagdollInput = Movement->CaptureRagdollInput();
 		Movement->RagdollMode.Input = SavedRagdollInput;
-		bForceNoCombine |= SavedRagdollState.Phase != EIMGRagdollPhase::Inactive;
+		bForceNoCombine |= SavedRagdollState.Phase != ERagdollPhase::Inactive;
 	}
 
 	virtual void PrepMoveFor(ACharacter* Character) override
 	{
 		FSavedMove_Character::PrepMoveFor(Character);
 		UIMGCharacterMovementComponent* Movement = CastChecked<UIMGCharacterMovementComponent>(Character->GetCharacterMovement());
-		Movement->PrepareRagdollReplayMove(SavedRagdollState, StartPackedMovementMode);
+		Movement->PrepareRagdollReplayMove(SavedRagdollState, StartPackedMovementMode, SavedRecoveryPredictionAttempt);
 		if (Movement->RagdollRuntime.bSkipReplayMove)
 		{
 			return;
@@ -185,7 +199,7 @@ public:
 			ReplayRestores.Add(Setup());
 		}
 
-		FIMGMovementRequestRuntime& Runtime = Movement->MovementRequestRuntime;
+		FMovementRequestRuntime& Runtime = Movement->MovementRequestRuntime;
 		Runtime.bHasRequest = Movement->HasMovementRequestProvider()
 			&& bSavedHasMovementRequest
 			&& SavedMovementRequestGeneration == Runtime.Generation;
@@ -240,7 +254,7 @@ public:
 
 		FSavedMove_Character::PostUpdate(Character, PostUpdateMode);
 		const UIMGCharacterMovementComponent* Movement = CastChecked<UIMGCharacterMovementComponent>(Character->GetCharacterMovement());
-		const FIMGMovementRequestRuntime& Runtime = Movement->MovementRequestRuntime;
+		const FMovementRequestRuntime& Runtime = Movement->MovementRequestRuntime;
 		SavedMovementParameterHash = Runtime.bContextApplied
 			&& bSavedHasMovementRequest
 			&& SavedMovementRequestGeneration == Runtime.Generation
@@ -270,7 +284,7 @@ namespace IMGMovementNet
 			&& !MovementBaseUtility::IsDynamicBase(&Move.StartMovementBaseInterfaceData)
 			&& !MovementBaseUtility::IsDynamicBase(&Move.EndMovementBaseInterfaceData)
 			&& IMGMove.bSavedHasMovementRequest && IMGMove.SavedReplaySetups.IsEmpty()
-			&& IMGMove.SavedRagdollState.Phase == EIMGRagdollPhase::Inactive;
+			&& IMGMove.SavedRagdollState.Phase == ERagdollPhase::Inactive;
 	}
 }
 
@@ -453,8 +467,8 @@ void FIMGCharacterMoveResponseDataContainer::ServerFillResponseData(
 {
 	FCharacterMoveResponseDataContainer::ServerFillResponseData(CharacterMovement, PendingAdjustment);
 	const UIMGCharacterMovementComponent& Movement = *CastChecked<const UIMGCharacterMovementComponent>(&CharacterMovement);
-	const FIMGMovementRequestRuntime& RequestRuntime = Movement.MovementRequestRuntime;
-	const FIMGRagdollMovementRuntime& RagdollRuntime = Movement.RagdollRuntime;
+	const FMovementRequestRuntime& RequestRuntime = Movement.MovementRequestRuntime;
+	const FRagdollMovementRuntime& RagdollRuntime = Movement.RagdollRuntime;
 
 	bHasMovementContext = RequestRuntime.AdjustmentTimeStamp == PendingAdjustment.TimeStamp
 		&& RequestRuntime.AdjustmentGeneration != 0
@@ -479,7 +493,7 @@ void FIMGCharacterMoveResponseDataContainer::ServerFillResponseData(
 		&& RagdollRuntime.AdjustmentTimeStamp == PendingAdjustment.TimeStamp
 		&& RagdollRuntime.AdjustmentPlacementSession == RagdollState.Session;
 
-	if (bHasRagdollState && (RagdollState.Phase != EIMGRagdollPhase::Inactive || RagdollState.bHasRecovery))
+	if (bHasRagdollState && (RagdollState.Phase != ERagdollPhase::Inactive || RagdollState.bHasRecovery))
 	{
 		bHasRotation = true;
 	}
@@ -545,7 +559,7 @@ bool FIMGCharacterMoveResponseDataContainer::Serialize(
 	}
 	else if (Ar.IsLoading())
 	{
-		RagdollBodyReference = FIMGRagdollBodyReference();
+		RagdollBodyReference = FRagdollBodyReference();
 	}
 
 	return bBaseSuccess && bSuccess && !Ar.IsError();
@@ -633,6 +647,7 @@ bool UIMGCharacterMovementComponent::HasMovementRequestProvider() const
 
 void UIMGCharacterMovementComponent::UpdateMovementSimulation(float DeltaTime, bool bLanded)
 {
+	MovementRequestRuntime.bPhysicsEntryPrepared = false;
 	if (HasValidData() && IsRegistered() && IsActive()
 		&& CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy
 		&& MovementRequestRuntime.bHasRequest && HasMovementRequestProvider()
@@ -671,6 +686,7 @@ bool UIMGCharacterMovementComponent::ApplyMovementRequest(const FVector& Input)
 
 bool UIMGCharacterMovementComponent::CaptureMovementRequestContext(bool bCaptureRequest)
 {
+	MovementRequestRuntime.bPhysicsEntryPrepared = false;
 	if (!HasMovementRequestProvider())
 	{
 		return false;
@@ -762,9 +778,18 @@ void UIMGCharacterMovementComponent::ApplyMovementRequestForSimulation()
 
 void UIMGCharacterMovementComponent::PerformMovement(float DeltaSeconds)
 {
+	TGuardValue<bool> PreparedScope(MovementRequestRuntime.bPhysicsEntryPrepared, false);
 	TGuardValue<float> SimulationTimeScope(MovementRequestRuntime.SimulationTimeRemaining,
 		FMath::IsFinite(DeltaSeconds) ? FMath::Max(0.f, DeltaSeconds) : 0.f);
 	ApplyMovementRequestForSimulation();
+	if (MovementRequestRuntime.bContextApplied && HasValidData())
+	{
+		MovementRequestRuntime.PreparedPhysicsMode = PackNetworkMovementMode();
+		MovementRequestRuntime.PreparedVelocity = Velocity;
+		MovementRequestRuntime.PreparedAcceleration = Acceleration;
+		MovementRequestRuntime.PreparedRotation = UpdatedComponent->GetComponentQuat();
+		MovementRequestRuntime.bPhysicsEntryPrepared = true;
+	}
 	Super::PerformMovement(DeltaSeconds);
 	// Commit time once per move: walking may stop early or retry CalcVelocity during collision handling.
 	UpdateMovementSimulation(MovementRequestRuntime.SimulationTimeRemaining);
@@ -823,7 +848,7 @@ void UIMGCharacterMovementComponent::ServerMove_HandleMoveData(const FCharacterN
 	}
 	if (&MoveDataContainer != &IMGNetworkMoveData || IMGNetworkMoveData.NumRedundantMoves == 0
 		|| (!IsMovingOnGround() && !IsFalling())
-		|| ActiveRagdollState.Phase != EIMGRagdollPhase::Inactive || HasAnimRootMotion() || HasRootMotionSources())
+		|| ActiveRagdollState.Phase != ERagdollPhase::Inactive || HasAnimRootMotion() || HasRootMotionSources())
 	{
 		Super::ServerMove_HandleMoveData(MoveDataContainer);
 		return;
@@ -938,7 +963,7 @@ void UIMGCharacterMovementComponent::MoveAutonomous(
 	{
 		RagdollRuntime.InputMoveTimeStamp = ClientTimeStamp;
 		RagdollMode.Input = RequestData->RagdollInput;
-		if (ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating
+		if (ActiveRagdollState.Phase == ERagdollPhase::Simulating
 			&& RagdollMode.Input.Session == ActiveRagdollState.Session && RagdollMode.Input.IsValid())
 		{
 			RagdollRuntime.RemoteInputTime = GetWorld()->GetTimeSeconds();
@@ -956,6 +981,7 @@ void UIMGCharacterMovementComponent::MoveAutonomous(
 						*FVector(RagdollMode.Input.PelvisLocation).ToCompactString(), RagdollMode.Input.CapsuleHeightOffset);
 				}
 				RagdollRuntime.bAwaitingInitialInput = false;
+				RagdollRuntime.bFirstAcceptedMove = true;
 				SetMovementMode(MOVE_Custom, static_cast<uint8>(EIMGCustomMovementMode::Ragdoll));
 			}
 		}
@@ -963,10 +989,13 @@ void UIMGCharacterMovementComponent::MoveAutonomous(
 
 	if (!HasValidData())
 	{
+		RagdollRuntime.bFirstAcceptedMove = false;
 		RagdollRuntime.InputMoveTimeStamp = -1.f;
 		return;
 	}
 	Super::MoveAutonomous(ClientTimeStamp, DeltaTime, CompressedFlags, NewAccel);
+	// Never carry the admission allowance into a forced update or another move.
+	RagdollRuntime.bFirstAcceptedMove = false;
 	RagdollRuntime.InputMoveTimeStamp = -1.f;
 
 	if (CharacterOwner
@@ -1033,7 +1062,7 @@ bool UIMGCharacterMovementComponent::ClientUpdatePositionAfterServerUpdate()
 		&& IsRegistered()
 		&& CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy
 		&& IsRagdollMovementMode()
-		&& ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating
+		&& ActiveRagdollState.Phase == ERagdollPhase::Simulating
 		&& ActiveRagdollState.Session == CorrectionSession)
 	{
 		const FVector Delta = UpdatedComponent->GetComponentLocation() - RagdollCorrectionOrigin.GetValue();
@@ -1123,10 +1152,71 @@ void UIMGCharacterMovementComponent::HandleMoveResponse_Ragdoll(
 	}
 }
 
+bool UIMGCharacterMovementComponent::ShouldDiscardRagdollCorrection(
+	const FIMGCharacterMoveResponseDataContainer& Response,
+	const FSavedMove_Character& Move, bool& bPreEntryCorrection) const
+{
+	const FSavedMove_IMG& CorrectedMove = static_cast<const FSavedMove_IMG&>(Move);
+	TEnumAsByte<EMovementMode> ServerMode;
+	TEnumAsByte<EMovementMode> ServerGroundMode;
+	uint8 ServerCustomMode = 0;
+	UnpackNetworkMovementMode(Response.ClientAdjustment.MovementMode, ServerMode, ServerCustomMode, ServerGroundMode);
+	const bool bCurrentSession = Response.bHasRagdollState
+		&& Response.RagdollState.Session == ActiveRagdollState.Session;
+	const bool bOldRagdollMode = ServerMode == MOVE_Custom
+		&& ServerCustomMode == static_cast<uint8>(EIMGCustomMovementMode::Ragdoll);
+	// Admission supersedes walking responses until the owner has supplied a usable body input.
+	bPreEntryCorrection = ActiveRagdollState.Session != 0
+		&& ActiveRagdollState.Phase == ERagdollPhase::Simulating && IsRagdollMovementMode()
+		&& (ServerMode == MOVE_Walking || ServerMode == MOVE_NavWalking || ServerMode == MOVE_Falling)
+		&& (CorrectedMove.SavedRagdollState.Session != ActiveRagdollState.Session
+			|| CorrectedMove.SavedRagdollState.Phase != ERagdollPhase::Simulating
+			|| CorrectedMove.SavedRagdollInput.Session != ActiveRagdollState.Session
+			|| !CorrectedMove.SavedRagdollInput.IsValid());
+	const bool bTerminalState = ActiveRagdollState.Session != 0
+		&& ActiveRagdollState.Phase != ERagdollPhase::Simulating;
+	return bPreEntryCorrection || (bTerminalState && (bOldRagdollMode
+		|| (ActiveRagdollState.bHasRecovery && (!bCurrentSession || !Response.bRagdollPlacementReflected))));
+}
+
+void UIMGCharacterMovementComponent::LogMovementCorrectionResponse(
+	const FIMGCharacterMoveResponseDataContainer& Response,
+	const FNetworkPredictionData_Client_Character* ClientData,
+	bool bDiscardCorrection, bool bPreEntryCorrection, bool bAckAdvanced) const
+{
+	if (GetMovementNetDiagnosticsLevel() < 1 || !Response.IsCorrection())
+	{
+		return;
+	}
+
+	const FSavedMove_IMG* AckedMove = ClientData && ClientData->LastAckedMove.IsValid()
+		? static_cast<const FSavedMove_IMG*>(ClientData->LastAckedMove.Get()) : nullptr;
+	UE_LOG(LogIMGMovementNet, Log,
+		TEXT("[Correction] Actor=%s Move=%.6f Discarded=%d PreEntryDiscarded=%d AckAdvanced=%d ServerPackedMode=%u CurrentPackedMode=%u ServerLocRaw=%s RelativeLoc=%d ServerVelRaw=%s RelativeVel=%d MontageCorrection=%d SourceCorrection=%d SavedMoves=%d RagdollSession=%u RagdollPhase=%u ResponseRagdollSession=%u PlacementReflected=%d AckRagdollSession=%u"),
+		*GetPathNameSafe(CharacterOwner.Get()),
+		Response.ClientAdjustment.TimeStamp,
+		bDiscardCorrection,
+		bDiscardCorrection && bPreEntryCorrection,
+		bAckAdvanced,
+		Response.ClientAdjustment.MovementMode,
+		PackNetworkMovementMode(),
+		*Response.ClientAdjustment.NewLoc.ToCompactString(),
+		Response.ClientAdjustment.bBaseRelativePosition,
+		*Response.ClientAdjustment.NewVel.ToCompactString(),
+		Response.ClientAdjustment.bBaseRelativeVelocity,
+		Response.bRootMotionMontageCorrection,
+		Response.bRootMotionSourceCorrection,
+		ClientData ? ClientData->SavedMoves.Num() : 0,
+		ActiveRagdollState.Session, static_cast<uint8>(ActiveRagdollState.Phase),
+		Response.bHasRagdollState ? static_cast<uint32>(Response.RagdollState.Session) : 0u,
+		Response.bRagdollPlacementReflected,
+		AckedMove ? AckedMove->SavedRagdollInput.Session : 0);
+}
+
 void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMoveResponseDataContainer& MoveResponse)
 {
 	const FVector PreResponseLocation = UpdatedComponent ? UpdatedComponent->GetComponentLocation() : FVector::ZeroVector;
-	const uint16 PreResponseSession = ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating ? ActiveRagdollState.Session : 0;
+	const uint16 PreResponseSession = ActiveRagdollState.Phase == ERagdollPhase::Simulating ? ActiveRagdollState.Session : 0;
 	const FIMGCharacterMoveResponseDataContainer& Response = static_cast<const FIMGCharacterMoveResponseDataContainer&>(MoveResponse);
 	const FNetworkPredictionData_Client_Character* PreviousClientData = HasPredictionData_Client() ? GetPredictionData_Client_Character() : nullptr;
 	const FSavedMovePtr PreviousAckedMove = PreviousClientData ? PreviousClientData->LastAckedMove : FSavedMovePtr();
@@ -1147,28 +1237,7 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 		&& !bClientIgnoreMovementCorrections
 		&& MoveIndex != INDEX_NONE)
 	{
-		const FSavedMove_IMG& CorrectedMove = static_cast<const FSavedMove_IMG&>(*CurrentClientData->SavedMoves[MoveIndex]);
-		TEnumAsByte<EMovementMode> ServerMode;
-		TEnumAsByte<EMovementMode> ServerGroundMode;
-		uint8 ServerCustomMode = 0;
-		UnpackNetworkMovementMode(Response.ClientAdjustment.MovementMode, ServerMode, ServerCustomMode, ServerGroundMode);
-		const bool bCurrentSession = Response.bHasRagdollState
-			&& Response.RagdollState.Session == ActiveRagdollState.Session;
-		const bool bOldRagdollMode = ServerMode == MOVE_Custom
-			&& ServerCustomMode == static_cast<uint8>(EIMGCustomMovementMode::Ragdoll);
-		// Admission supersedes old locomotion corrections, including responses packed before admission.
-		bPreEntryCorrection = ActiveRagdollState.Session != 0
-			&& ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating
-			&& IsRagdollMovementMode()
-			&& (ServerMode == MOVE_Walking || ServerMode == MOVE_NavWalking || ServerMode == MOVE_Falling)
-			&& (CorrectedMove.SavedRagdollState.Session != ActiveRagdollState.Session
-				|| CorrectedMove.SavedRagdollState.Phase != EIMGRagdollPhase::Simulating);
-		// Approved placement/transfer is a terminal boundary, even while older moves still need ACKs.
-		const bool bTerminalState = ActiveRagdollState.Session != 0
-			&& ActiveRagdollState.Phase != EIMGRagdollPhase::Simulating;
-		bDiscardCorrection = bPreEntryCorrection
-			|| (bTerminalState && (bOldRagdollMode
-				|| (ActiveRagdollState.bHasRecovery && (!bCurrentSession || !Response.bRagdollPlacementReflected))));
+		bDiscardCorrection = ShouldDiscardRagdollCorrection(Response, *CurrentClientData->SavedMoves[MoveIndex], bPreEntryCorrection);
 		ClientCorrectionFilter.Broadcast(MoveResponse, bDiscardCorrection);
 	}
 
@@ -1201,7 +1270,7 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 		if (PreResponseSession != 0
 			&& PreResponseSession == ActiveRagdollState.Session
 			&& IsRagdollMovementMode()
-			&& ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating
+			&& ActiveRagdollState.Phase == ERagdollPhase::Simulating
 			&& !RagdollRuntime.PreCorrectionLocation.IsSet())
 		{
 			RagdollRuntime.PreCorrectionLocation = PreResponseLocation;
@@ -1216,31 +1285,7 @@ void UIMGCharacterMovementComponent::ClientHandleMoveResponse(const FCharacterMo
 		HandleMoveResponse_MovementContext(Response, *ClientData->LastAckedMove);
 	}
 
-	if (GetMovementNetDiagnosticsLevel() >= 1 && Response.IsCorrection())
-	{
-		const FSavedMove_IMG* AckedMove = ClientData && ClientData->LastAckedMove.IsValid()
-			? static_cast<const FSavedMove_IMG*>(ClientData->LastAckedMove.Get()) : nullptr;
-		UE_LOG(LogIMGMovementNet, Log,
-			TEXT("[Correction] Actor=%s Move=%.6f Discarded=%d PreEntryDiscarded=%d AckAdvanced=%d ServerPackedMode=%u CurrentPackedMode=%u ServerLocRaw=%s RelativeLoc=%d ServerVelRaw=%s RelativeVel=%d MontageCorrection=%d SourceCorrection=%d SavedMoves=%d RagdollSession=%u RagdollPhase=%u ResponseRagdollSession=%u PlacementReflected=%d AckRagdollSession=%u"),
-			*GetPathNameSafe(CharacterOwner.Get()),
-			Response.ClientAdjustment.TimeStamp,
-			bDiscardCorrection,
-			bDiscardCorrection && bPreEntryCorrection,
-			bAckAdvanced,
-			Response.ClientAdjustment.MovementMode,
-			PackNetworkMovementMode(),
-			*Response.ClientAdjustment.NewLoc.ToCompactString(),
-			Response.ClientAdjustment.bBaseRelativePosition,
-			*Response.ClientAdjustment.NewVel.ToCompactString(),
-			Response.ClientAdjustment.bBaseRelativeVelocity,
-			Response.bRootMotionMontageCorrection,
-			Response.bRootMotionSourceCorrection,
-			ClientData ? ClientData->SavedMoves.Num() : 0,
-			ActiveRagdollState.Session, static_cast<uint8>(ActiveRagdollState.Phase),
-			Response.bHasRagdollState ? static_cast<uint32>(Response.RagdollState.Session) : 0u,
-			Response.bRagdollPlacementReflected,
-			AckedMove ? AckedMove->SavedRagdollInput.Session : 0);
-	}
+	LogMovementCorrectionResponse(Response, ClientData, bDiscardCorrection, bPreEntryCorrection, bAckAdvanced);
 
 	HandleMoveResponse_Ragdoll(Response, bAcceptedResponse, ClientData);
 }
@@ -1260,15 +1305,44 @@ bool UIMGCharacterMovementComponent::ServerExceedsAllowablePositionError(
 		&& MovementRequestRuntime.ContextTimeStamp == ClientTimeStamp
 		&& (IsMovingOnGround() || IsFalling())
 		&& PackNetworkMovementMode() == ClientMovementMode
-		&& ActiveRagdollState.Phase == EIMGRagdollPhase::Inactive
+		&& ActiveRagdollState.Phase == ERagdollPhase::Inactive
 		&& !HasAnimRootMotion() && !HasRootMotionSources() && !CharacterOwner->IsPlayingRootMotion()
 		&& !UpdatedComponent->IsSimulatingPhysics()
 		&& !MovementBaseUtility::IsDynamicBase(GetMovementBaseInterfaceData())
 		&& !MovementBaseUtility::IsDynamicBase(ClientMovementBaseInterfaceData)
 		&& (UpdatedComponent->GetComponentLocation() - ClientWorldLocation).SizeSquared()
-			<= FMath::Square(IMGMovementNet::LocomotionPositionErrorTolerance))
+			<= FMath::Square(FMath::Clamp(
+				IMGMovementNet::LocomotionBasePositionTolerance + Velocity.Size2D() * IMGMovementNet::LocomotionSpeedToleranceSeconds,
+				IMGMovementNet::LocomotionBasePositionTolerance, IMGMovementNet::LocomotionMaxPositionTolerance)))
 	{
 		// Only tolerate small ordinary-movement drift; forced context corrections bypass this check.
+		return false;
+	}
+
+	if (HasValidData() && IsRagdollMovementMode()
+		&& PackNetworkMovementMode() == ClientMovementMode
+		&& ActiveRagdollState.Phase == ERagdollPhase::Simulating
+		&& RagdollMode.Input.IsValid() && RagdollMode.Input.Session == ActiveRagdollState.Session
+		&& RagdollRuntime.Issue == ERagdollIssue::None
+		&& UpdatedComponent->GetCollisionEnabled() == ECollisionEnabled::NoCollision
+		&& (UpdatedComponent->GetComponentLocation() - ClientWorldLocation).SizeSquared()
+			<= FMath::Square(FMath::Min(IMGMovementNet::RagdollFollowPositionTolerance,
+				ActiveRagdollState.Settings.MaxTargetDistance * IMGMovementNet::RagdollTargetToleranceFraction)))
+	{
+		return false;
+	}
+
+	if (HasValidData()
+		&& (IsMovingOnGround() || IsFalling() || IsFlying())
+		&& PackNetworkMovementMode() == ClientMovementMode
+		&& ActiveRagdollState.Phase != ERagdollPhase::Simulating
+		&& HasAnimRootMotion() && !HasRootMotionSources()
+		&& !UpdatedComponent->IsSimulatingPhysics()
+		&& !MovementBaseUtility::IsDynamicBase(GetMovementBaseInterfaceData())
+		&& !MovementBaseUtility::IsDynamicBase(ClientMovementBaseInterfaceData)
+		&& (UpdatedComponent->GetComponentLocation() - ClientWorldLocation).SizeSquared()
+			<= FMath::Square(IMGMovementNet::AnimRootMotionPositionTolerance))
+	{
 		return false;
 	}
 

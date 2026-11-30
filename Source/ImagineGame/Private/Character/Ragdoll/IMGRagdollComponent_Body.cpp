@@ -1,5 +1,7 @@
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "Character/Ragdoll/IMGRagdollMeshState.h"
 
+#include "Character/IMGCharacter.h"
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Cosmetics/IMGPawnComponent_CharacterParts.h"
@@ -8,7 +10,6 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
-#include "GameFramework/GameStateBase.h"
 #include "IMGLogChannels.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "PhysicsEngine/BodyInstance.h"
@@ -24,6 +25,8 @@ namespace IMGRagdollBody
 	constexpr float MinAccelerationThreshold = 1.0f;
 	constexpr float SettledVelocityTolerance = 2.0f;
 	constexpr int32 MaxRemoteReferences = 4;
+	constexpr double OwnerCorrectionDeadZone = 0.05;
+	constexpr double OwnerCorrectionFinishDistance = 0.5;
 
 	void RetireKinematicUpdate(USkeletalMeshComponent& Mesh)
 	{
@@ -54,9 +57,9 @@ namespace IMGRagdollBody
 		}
 	}
 
-	bool IsRejectedTargetIssue(EIMGRagdollIssue Issue)
+	bool IsRejectedTargetIssue(ERagdollIssue Issue)
 	{
-		return Issue == EIMGRagdollIssue::TargetTooFar || Issue == EIMGRagdollIssue::TargetPathBlocked;
+		return Issue == ERagdollIssue::TargetTooFar || Issue == ERagdollIssue::TargetPathBlocked;
 	}
 
 	FVector ClampHorizontalAndVertical(const FVector& Value, const FVector& Up, float HorizontalLimit, float VerticalLimit)
@@ -66,26 +69,44 @@ namespace IMGRagdollBody
 		return Horizontal + Up * Vertical;
 	}
 
-	double GetServerClockSeconds(const ACharacter& Character, const UWorld* World)
+	FVector PredictBodyReference(const ACharacter& Character,
+		const FRagdollBodyReference& Reference, float MaxAge)
 	{
-		if (!World)
-		{
-			return -1.0;
-		}
-		if (Character.HasAuthority())
-		{
-			return World->GetTimeSeconds();
-		}
-		const AGameStateBase* GameState = World->GetGameState();
-		return GameState ? GameState->GetServerWorldTimeSeconds() : -1.0;
-	}
-
-	FVector PredictBodyReference(const ACharacter& Character, const UWorld* World,
-		const FIMGRagdollBodyReference& Reference, float MaxAge)
-	{
-		const double Now = GetServerClockSeconds(Character, World);
+		const double Now = IMGRagdoll::GetServerTime(&Character);
 		const double Age = FMath::IsFinite(Now) ? FMath::Clamp(Now - Reference.ServerTime, 0.0, static_cast<double>(MaxAge)) : 0.0;
 		return FVector(Reference.PelvisLocation) + FVector(Reference.Velocity) * Age;
+	}
+}
+
+void UIMGRagdollComponent::FSavedMeshBodyState::CaptureBodies(
+	USkeletalMeshComponent& Mesh, TArray<FSavedBodyInstanceState>& OutBodies)
+{
+	OutBodies.Reset();
+	OutBodies.Reserve(Mesh.Bodies.Num());
+	for (FBodyInstance* Body : Mesh.Bodies)
+	{
+		if (!Body || !Body->IsValidBodyInstance() || !Body->GetBodySetup())
+		{
+			continue;
+		}
+
+		FSavedBodyInstanceState& Saved = OutBodies.AddDefaulted_GetRef();
+		Saved.BoneName = Body->GetBodySetup()->BoneName;
+		Saved.bSimulatePhysics = Body->IsInstanceSimulatingPhysics();
+		Saved.WorldTransform = Body->GetUnrealWorldTransform();
+		if (Saved.bSimulatePhysics)
+		{
+			Saved.LinearVelocity = Body->GetUnrealWorldVelocity();
+			Saved.AngularVelocityRadians = Body->GetUnrealWorldAngularVelocityInRadians();
+		}
+		Saved.PhysicsBlendWeight = Body->PhysicsBlendWeight;
+		Saved.bUpdateKinematicFromSimulation = Body->bUpdateKinematicFromSimulation;
+		const int32 ShapeCount = Body->GetBodySetup()->AggGeom.GetElementCount();
+		Saved.ShapeCollisions.Reserve(ShapeCount);
+		for (int32 Index = 0; Index < ShapeCount; ++Index)
+		{
+			Saved.ShapeCollisions.Add(Body->GetShapeCollisionEnabled(Index));
+		}
 	}
 }
 
@@ -114,33 +135,17 @@ void UIMGRagdollComponent::FSavedMeshBodyState::Capture(USkeletalMeshComponent& 
 	bBlendPhysics = Mesh.bBlendPhysics;
 	bEnableUpdateRateOptimizations = Mesh.bEnableUpdateRateOptimizations;
 	bDedicatedServerPhysics = Mesh.bEnablePhysicsOnDedicatedServer;
-
-	Bodies.Reserve(Mesh.Bodies.Num());
-	for (FBodyInstance* Body : Mesh.Bodies)
+	// Both default and ragdoll controls may replace or widen runtime joint limits.
+	ConstraintProfiles.Reserve(Mesh.Constraints.Num());
+	for (int32 Index = 0; Index < Mesh.Constraints.Num(); ++Index)
 	{
-		if (!Body || !Body->IsValidBodyInstance() || !Body->GetBodySetup())
+		if (const FConstraintInstance* Constraint = Mesh.Constraints[Index])
 		{
-			continue;
-		}
-
-		FSavedBodyInstanceState& Saved = Bodies.AddDefaulted_GetRef();
-		Saved.BoneName = Body->GetBodySetup()->BoneName;
-		Saved.bSimulatePhysics = Body->IsInstanceSimulatingPhysics();
-		Saved.WorldTransform = Body->GetUnrealWorldTransform();
-		if (Saved.bSimulatePhysics)
-		{
-			Saved.LinearVelocity = Body->GetUnrealWorldVelocity();
-			Saved.AngularVelocityRadians = Body->GetUnrealWorldAngularVelocityInRadians();
-		}
-		Saved.PhysicsBlendWeight = Body->PhysicsBlendWeight;
-		Saved.bUpdateKinematicFromSimulation = Body->bUpdateKinematicFromSimulation;
-		const int32 ShapeCount = Body->GetBodySetup()->AggGeom.GetElementCount();
-		Saved.ShapeCollisions.Reserve(ShapeCount);
-		for (int32 Index = 0; Index < ShapeCount; ++Index)
-		{
-			Saved.ShapeCollisions.Add(Body->GetShapeCollisionEnabled(Index));
+			ConstraintProfiles.Emplace(Index, Constraint->ProfileInstance);
 		}
 	}
+
+	CaptureBodies(Mesh, Bodies);
 }
 
 void UIMGRagdollComponent::FSavedMeshBodyState::Restore(
@@ -154,6 +159,13 @@ void UIMGRagdollComponent::FSavedMeshBodyState::Restore(
 	{
 		// Bodies created from an initially non-physical mesh have no saved runtime state.
 		Mesh.SetAllBodiesSimulatePhysics(false);
+		for (const auto& Pair : ConstraintProfiles)
+		{
+			if (Mesh.Constraints.IsValidIndex(Pair.Key) && Mesh.Constraints[Pair.Key])
+			{
+				Mesh.Constraints[Pair.Key]->CopyProfilePropertiesFrom(Pair.Value);
+			}
+		}
 		for (const FSavedBodyInstanceState& Saved : Bodies)
 		{
 			FBodyInstance* Body = Mesh.GetBodyInstance(Saved.BoneName);
@@ -250,12 +262,7 @@ void UIMGRagdollComponent::FSavedMeshBodyState::RefreshPhysicsBlending(USkeletal
 
 void UIMGRagdollComponent::FSavedMeshBodyState::Reset()
 {
-	AttachParent.Reset();
-	AttachSocket = NAME_None;
-	RelativeTransform = FTransform::Identity;
-	CharacterMeshOffset = FVector::ZeroVector;
-	CollisionProfile = NAME_None;
-	Bodies.Reset();
+	*this = FSavedMeshBodyState();
 }
 
 void UIMGRagdollComponent::FBodyExecutionSession::ResetActiveBody()
@@ -266,6 +273,9 @@ void UIMGRagdollComponent::FBodyExecutionSession::ResetActiveBody()
 	PhysicsAsset.Reset();
 	OwnerCorrectionRemaining = FVector::ZeroVector;
 	ApprovedPelvisVelocity = FVector::ZeroVector;
+	AnimationCOMLocation = FVector::ZeroVector;
+	AnimationCOMSampleTime = -1.0;
+	AnimationCOMSampleFrame = MAX_uint64;
 	RemoteReferences.Reset();
 	RemotePresentationTime = -1.0;
 	bRecovering = false;
@@ -344,8 +354,9 @@ bool UIMGRagdollComponent::ShouldRunDefaultBodySimulation() const
 	return WantsDefaultBodySimulation()
 		&& IsRagdollAvailable()
 		&& ShouldExecuteBody()
-		&& (ActiveState.Phase == EIMGRagdollPhase::Inactive
-			|| (ActiveState.Phase == EIMGRagdollPhase::Simulating && !Movement->IsRagdollMovementMode()))
+		&& !HasActiveRecoveryPoseBlend()
+		&& (ActiveState.Phase == ERagdollPhase::Inactive
+			|| (ActiveState.Phase == ERagdollPhase::Simulating && !Movement->IsRagdollMovementMode()))
 		&& BodySessionState.Session == 0
 		&& (ActiveState.Session == 0 || BodySessionState.HandedOffSession != ActiveState.Session)
 		&& (!ActiveState.bExternalTransition || TransitionTracker.ReleasedRevision == ActiveState.Revision);
@@ -410,7 +421,7 @@ bool UIMGRagdollComponent::IsRagdollBodyActive(int32 ExpectedSession) const
 	return ExpectedSession != 0
 		&& ExpectedSession == BodySessionState.Session
 		&& ExpectedSession == ActiveState.Session
-		&& ActiveState.Phase == EIMGRagdollPhase::Simulating
+		&& ActiveState.Phase == ERagdollPhase::Simulating
 		&& !BodySessionState.bRecovering
 		&& !bReleasingBody
 		&& IsRagdollAvailable()
@@ -419,7 +430,7 @@ bool UIMGRagdollComponent::IsRagdollBodyActive(int32 ExpectedSession) const
 		&& IsBodySimulationValid();
 }
 
-void UIMGRagdollComponent::SetBodyIssue(EIMGRagdollBodyIssue Issue)
+void UIMGRagdollComponent::SetBodyIssue(ERagdollBodyIssue Issue)
 {
 	if (BodyIssue == Issue && BodyIssueSession == ActiveState.Session)
 	{
@@ -427,12 +438,12 @@ void UIMGRagdollComponent::SetBodyIssue(EIMGRagdollBodyIssue Issue)
 	}
 	BodyIssue = Issue;
 	BodyIssueSession = ActiveState.Session;
-	if (Issue != EIMGRagdollBodyIssue::None && !bStartingBody && !bReleasingBody && !IsWaitingRagdollBodyIssue(Issue))
+	if (Issue != ERagdollBodyIssue::None && !bStartingBody && !bReleasingBody && !IsWaitingRagdollBodyIssue(Issue))
 	{
 		UE_LOG(LogIMG, Log, TEXT("[Ragdoll][Body] %s Session=%u Issue=%s"),
 			*GetNameSafe(GetOwner()),
 			ActiveState.Session,
-			*StaticEnum<EIMGRagdollBodyIssue>()->GetNameStringByValue(static_cast<int64>(Issue)));
+			*StaticEnum<ERagdollBodyIssue>()->GetNameStringByValue(static_cast<int64>(Issue)));
 		OnRagdollBodyUnavailable.Broadcast(ActiveState.Session, Issue);
 	}
 }
@@ -475,6 +486,7 @@ void UIMGRagdollComponent::RefreshMeshObservation(bool bForcePartsLookup)
 		SampledMesh->UnregisterOnPhysicsCreatedDelegate(PhysicsCreatedHandle);
 		RemoveTickPrerequisiteComponent(SampledMesh.Get());
 		BodyPrePhysicsTick.RemovePrerequisite(SampledMesh.Get(), SampledMesh->PrimaryComponentTick);
+		SampledMesh->PrimaryComponentTick.RemovePrerequisite(this, BodyFrameTick);
 	}
 	PhysicsCreatedHandle.Reset();
 	SampledMesh = Mesh;
@@ -484,6 +496,7 @@ void UIMGRagdollComponent::RefreshMeshObservation(bool bForcePartsLookup)
 			FOnSkelMeshPhysicsCreated::CreateUObject(this, &ThisClass::HandlePhysicsCreated));
 		AddTickPrerequisiteComponent(Mesh);
 		BodyPrePhysicsTick.AddPrerequisite(Mesh, Mesh->PrimaryComponentTick);
+		Mesh->PrimaryComponentTick.AddPrerequisite(this, BodyFrameTick);
 	}
 }
 
@@ -501,9 +514,10 @@ void UIMGRagdollComponent::HandleCharacterPartsChanged(UIMGPawnComponent_Charact
 			|| BodySessionState.Mesh->GetPhysicsAsset() != BodySessionState.PhysicsAsset.Get()))
 	{
 		BodySessionState.bInvalidated = true;
+		RefreshRagdollPresentation(0.f);
 	}
 	if (!bTearingDown && IsRegistered() && IsActive()
-		&& (ActiveState.Phase != EIMGRagdollPhase::Inactive || ShouldRunDefaultBodySimulation()))
+		&& (ActiveState.Phase != ERagdollPhase::Inactive || ShouldRunDefaultBodySimulation()))
 	{
 		SetExecutionTickEnabled(true);
 	}
@@ -513,13 +527,14 @@ void UIMGRagdollComponent::HandlePhysicsCreated()
 {
 	StopDefaultBodySimulation(/*bRestoreBodies=*/false);
 	if (!bTearingDown && IsRegistered() && IsActive()
-		&& (ActiveState.Phase != EIMGRagdollPhase::Inactive || ShouldRunDefaultBodySimulation()))
+		&& (ActiveState.Phase != ERagdollPhase::Inactive || ShouldRunDefaultBodySimulation()))
 	{
 		SetExecutionTickEnabled(true);
 	}
 	if (BodySessionState.Session != 0)
 	{
 		BodySessionState.bInvalidated = true;
+		RefreshRagdollPresentation(0.f);
 	}
 }
 
@@ -578,7 +593,7 @@ void UIMGRagdollComponent::RetryBodyExecution(int32 ExpectedSession)
 	if (ExpectedSession != 0
 		&& ExpectedSession == ActiveState.Session
 		&& IsRagdollAvailable()
-		&& ActiveState.Phase == EIMGRagdollPhase::Simulating
+		&& ActiveState.Phase == ERagdollPhase::Simulating
 		&& BodySessionState.HandedOffSession != ExpectedSession)
 	{
 		BodyStartFailure.Reset();
@@ -604,17 +619,23 @@ bool UIMGRagdollComponent::PrepareBodyMesh(USkeletalMeshComponent& Mesh, uint16 
 	BodySessionState.bRecovering = false;
 	BodySessionState.OwnerCorrectionRemaining = FVector::ZeroVector;
 
-	SavedMeshState.Capture(Mesh, *Character);
+	if (!SavedMeshState)
+	{
+		SavedMeshState = MakeShared<FSavedMeshBodyState>();
+	}
+	SavedMeshState->Capture(Mesh, *Character);
 	if (RecoveryPresentation.PreparedSession != 0 && RecoveryPresentation.Mesh.Get() == &Mesh
 		&& RecoveryPresentation.AnimInstance.Get() == Mesh.GetAnimInstance())
 	{
 		// A new movement session can arrive before the previous recovery approval retires.
-		SavedMeshState.VisibilityTickOption = RecoveryPresentation.SavedVisibilityTick;
-		SavedMeshState.bMeshTickEnabled = RecoveryPresentation.bSavedMeshTick;
+		SavedMeshState->VisibilityTickOption = static_cast<EVisibilityBasedAnimTickOption>(RecoveryPresentation.SavedVisibilityTick);
+		SavedMeshState->bMeshTickEnabled = RecoveryPresentation.bSavedMeshTick;
 		ClearRecoveryPose();
 	}
-	SavedMeshState.bDedicatedServerPhysics = bOriginalDedicatedServerPhysics;
+	SavedMeshState->bDedicatedServerPhysics = bOriginalDedicatedServerPhysics;
 
+	// Free rigid bodies must not rotate the animation component's reference frame into the floor.
+	Mesh.PhysicsTransformUpdateMode = EPhysicsTransformUpdateMode::ComponentTransformIsKinematic;
 	Mesh.DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
 	Mesh.SetCollisionProfileName(BodyCollisionProfile, false);
 	Mesh.VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
@@ -622,7 +643,7 @@ bool UIMGRagdollComponent::PrepareBodyMesh(USkeletalMeshComponent& Mesh, uint16 
 	Mesh.bNoSkeletonUpdate = false;
 	Mesh.SetComponentTickEnabled(true);
 	RecoveryHold.Reset();
-	BodyIssue = EIMGRagdollBodyIssue::None;
+	BodyIssue = ERagdollBodyIssue::None;
 
 	FBodyInstance* PelvisBody = Mesh.GetBodyInstance(PelvisBone);
 	if (!PelvisBody || !PelvisBody->IsValidBodyInstance())
@@ -637,13 +658,69 @@ bool UIMGRagdollComponent::PrepareBodyMesh(USkeletalMeshComponent& Mesh, uint16 
 	{
 		BodyStartFailure.Record(Session, Mesh);
 		ReleaseBody();
-		SetBodyIssue(EIMGRagdollBodyIssue::MissingPelvisBody);
+		SetBodyIssue(ERagdollBodyIssue::MissingPelvisBody);
 		return false;
 	}
 
 	// Any recreation above was requested by this entry, after capturing the pre-entry settings.
 	BodySessionState.bInvalidated = false;
 
+	return true;
+}
+
+bool UIMGRagdollComponent::StartPreparedBodySimulation(
+	USkeletalMeshComponent& Mesh, uint16 Session, bool bHasRestartPose,
+	FVector& OutPosePelvis, double& OutPhysicsPoseError)
+{
+	FBodyInstance* PelvisBody = Mesh.GetBodyInstance(PelvisBone);
+	const int32 PelvisIndex = Mesh.GetBoneIndex(PelvisBone);
+	OutPosePelvis = Mesh.GetBoneTransform(PelvisIndex).GetLocation();
+	OutPhysicsPoseError = FVector::Distance(PelvisBody->GetUnrealWorldTransform().GetLocation(), OutPosePelvis);
+	IMGRagdollBody::SynchronizeBodiesToPose(Mesh);
+
+	if (bHasRestartPose)
+	{
+		for (const FSavedBodyInstanceState& Saved : RestartPose.Bodies)
+		{
+			if (FBodyInstance* Body = Mesh.GetBodyInstance(Saved.BoneName))
+			{
+				if (Body->IsValidBodyInstance() && Saved.WorldTransform.IsValid())
+				{
+					Body->SetBodyTransform(Saved.WorldTransform, ETeleportType::TeleportPhysics);
+				}
+			}
+		}
+	}
+
+	bool bStarted = false;
+	{
+		TGuardValue<bool> StartingGuard(bStartingBody, true);
+		bStarted = StartBodySimulation(Mesh);
+	}
+
+	if (!bStarted
+		|| !HasCurrentBody()
+		|| !IsRagdollAvailable()
+		|| ActiveState.Session != Session
+		|| Movement->GetRagdollMovementState().Session != Session
+		|| ActiveState.Phase != ERagdollPhase::Simulating
+		|| !Mesh.IsSimulatingPhysics(PelvisBone))
+	{
+		const ERagdollBodyIssue Failure = BodyIssue != ERagdollBodyIssue::None
+			? BodyIssue
+			: ERagdollBodyIssue::BodyStartFailed;
+		if (IsValid(&Mesh) && !Mesh.IsBeingDestroyed())
+		{
+			BodyStartFailure.Record(Session, Mesh);
+		}
+		ReleaseBody();
+		BodyIssue = ERagdollBodyIssue::None;
+		if (IsRegistered() && IsActive())
+		{
+			SetBodyIssue(Failure);
+		}
+		return false;
+	}
 	return true;
 }
 
@@ -661,7 +738,7 @@ bool UIMGRagdollComponent::EnsureBody()
 	USkeletalMeshComponent* Mesh = Character.IsValid() ? Character->GetMesh() : nullptr;
 	if (!IsValid(Mesh) || !CanExecuteBody(*Mesh))
 	{
-		SetBodyIssue(EIMGRagdollBodyIssue::BodyNotReady);
+		SetBodyIssue(ERagdollBodyIssue::BodyNotReady);
 		return false;
 	}
 
@@ -672,9 +749,9 @@ bool UIMGRagdollComponent::EnsureBody()
 	}
 
 	const bool bInputProducer = IsBodyInputProducer();
-	FIMGRagdollBodyReference Reference;
+	FRagdollBodyReference Reference;
 	const bool bHasReference = Movement->GetRagdollBodyReference(Session, Reference);
-	const double ServerNow = IMGRagdollBody::GetServerClockSeconds(*Character, GetWorld());
+	const double ServerNow = GetRagdollServerTime();
 	const bool bFreshLaunch = BodySessionState.LastSession != Session
 		&& ServerNow >= 0.0
 		&& FMath::IsFinite(ServerNow)
@@ -682,13 +759,13 @@ bool UIMGRagdollComponent::EnsureBody()
 	// Fresh consumers can start the approved launch immediately; late binding needs a current body result.
 	if (!bInputProducer && !bHasReference && !bFreshLaunch)
 	{
-		SetBodyIssue(EIMGRagdollBodyIssue::WaitingForBodyReference);
+		SetBodyIssue(ERagdollBodyIssue::WaitingForBodyReference);
 		return false;
 	}
 
 	Mesh->HandleExistingParallelEvaluationTask(/*bBlockOnTask=*/true, /*bPerformPostAnimEvaluation=*/true);
 	if (!IsValid(Mesh) || !IsRagdollAvailable() || Character->GetMesh() != Mesh
-		|| ActiveState.Session != Session || ActiveState.Phase != EIMGRagdollPhase::Simulating)
+		|| ActiveState.Session != Session || ActiveState.Phase != ERagdollPhase::Simulating)
 	{
 		return false;
 	}
@@ -698,55 +775,12 @@ bool UIMGRagdollComponent::EnsureBody()
 	{
 		return false;
 	}
-	FBodyInstance* PelvisBody = Mesh->GetBodyInstance(PelvisBone);
-
-	const int32 PelvisIndex = Mesh->GetBoneIndex(PelvisBone);
-	const FVector PosePelvis = Mesh->GetBoneTransform(PelvisIndex).GetLocation();
-	const double PhysicsPoseError = FVector::Distance(PelvisBody->GetUnrealWorldTransform().GetLocation(), PosePelvis);
-	IMGRagdollBody::SynchronizeBodiesToPose(*Mesh);
 
 	const bool bHasRestartPose = RestartPose.Matches(Session, *Mesh);
-	if (bHasRestartPose)
+	FVector PosePelvis = FVector::ZeroVector;
+	double PhysicsPoseError = 0.0;
+	if (!StartPreparedBodySimulation(*Mesh, Session, bHasRestartPose, PosePelvis, PhysicsPoseError))
 	{
-		for (const FSavedBodyInstanceState& Saved : RestartPose.Bodies)
-		{
-			if (FBodyInstance* Body = Mesh->GetBodyInstance(Saved.BoneName))
-			{
-				if (Body->IsValidBodyInstance() && Saved.WorldTransform.IsValid())
-				{
-					Body->SetBodyTransform(Saved.WorldTransform, ETeleportType::TeleportPhysics);
-				}
-			}
-		}
-	}
-
-	bool bStarted = false;
-	{
-		TGuardValue<bool> StartingGuard(bStartingBody, true);
-		bStarted = StartBodySimulation(*Mesh);
-	}
-
-	if (!bStarted
-		|| !HasCurrentBody()
-		|| !IsRagdollAvailable()
-		|| ActiveState.Session != Session
-		|| Movement->GetRagdollMovementState().Session != Session
-		|| ActiveState.Phase != EIMGRagdollPhase::Simulating
-		|| !Mesh->IsSimulatingPhysics(PelvisBone))
-	{
-		const EIMGRagdollBodyIssue Failure = BodyIssue != EIMGRagdollBodyIssue::None
-			? BodyIssue
-			: EIMGRagdollBodyIssue::BodyStartFailed;
-		if (IsValid(Mesh) && !Mesh->IsBeingDestroyed())
-		{
-			BodyStartFailure.Record(Session, *Mesh);
-		}
-		ReleaseBody();
-		BodyIssue = EIMGRagdollBodyIssue::None;
-		if (IsRegistered() && IsActive())
-		{
-			SetBodyIssue(Failure);
-		}
 		return false;
 	}
 
@@ -756,7 +790,7 @@ bool UIMGRagdollComponent::EnsureBody()
 }
 
 void UIMGRagdollComponent::FinishBodyStart(USkeletalMeshComponent& Mesh, const FVector& PosePelvis,
-	const FIMGRagdollBodyReference* Reference, bool bFreshLaunch, bool bHasRestartPose, double PhysicsPoseError)
+	const FRagdollBodyReference* Reference, bool bFreshLaunch, bool bHasRestartPose, double PhysicsPoseError)
 {
 	const FVector InitialPelvis = bHasRestartPose ? RestartPose.PelvisLocation : PosePelvis;
 	const bool bInputProducer = IsBodyInputProducer();
@@ -780,13 +814,15 @@ void UIMGRagdollComponent::FinishBodyStart(USkeletalMeshComponent& Mesh, const F
 	{
 		// Late consumers join the current result; fresh entries retain the displayed pose and converge normally.
 		const FVector Target = IMGRagdollBody::PredictBodyReference(
-			*Character, GetWorld(), *Reference, ActiveState.Settings.MaxTargetAge);
+			*Character, *Reference, ActiveState.Settings.MaxTargetAge);
 		InitialBodyTranslation = Target - InitialPelvis;
 		TranslateBody(Mesh, InitialBodyTranslation);
 	}
 
 	const FVector LocalLaunchVelocity = bHasRestartPose
-		? RestartPose.PelvisVelocity + FVector(ActiveState.LaunchVelocityDelta)
+		? (BodySessionState.LastSession == ActiveState.Session
+			? RestartPose.PelvisVelocity
+			: RestartPose.PelvisVelocity + FVector(ActiveState.LaunchVelocityDelta))
 		: Movement->GetRagdollLaunchVelocity();
 	const FVector LaunchVelocity = Reference && !bInputProducer
 		? FVector(Reference->Velocity)
@@ -807,7 +843,7 @@ void UIMGRagdollComponent::FinishBodyStart(USkeletalMeshComponent& Mesh, const F
 
 	BodySessionState.LastSession = ActiveState.Session;
 	BodyStartFailure.Reset();
-	SetBodyIssue(EIMGRagdollBodyIssue::None);
+	SetBodyIssue(ERagdollBodyIssue::None);
 }
 
 void UIMGRagdollComponent::InitializeBodyVelocity(USkeletalMeshComponent& Mesh,
@@ -816,7 +852,10 @@ void UIMGRagdollComponent::InitializeBodyVelocity(USkeletalMeshComponent& Mesh,
 	Mesh.SetAllPhysicsLinearVelocity(LaunchVelocity);
 	// Kinematic interpolation/network heading changes are not trusted angular momentum.
 	Mesh.SetAllPhysicsAngularVelocityInRadians(FVector::ZeroVector);
-	const TArray<FSavedBodyInstanceState>& Snapshots = bHasRestartPose ? RestartPose.Bodies : SavedMeshState.Bodies;
+	static const TArray<FSavedBodyInstanceState> EmptySnapshots;
+	const TArray<FSavedBodyInstanceState>& Snapshots = bHasRestartPose
+		? RestartPose.Bodies
+		: (SavedMeshState ? SavedMeshState->Bodies : EmptySnapshots);
 	const FVector PreviousMean = bHasRestartPose ? RestartPose.PelvisVelocity
 		: BodySessionState.LastSession != ActiveState.Session
 		? Movement->GetRagdollLaunchVelocity() - FVector(ActiveState.LaunchVelocityDelta) : Movement->Velocity;
@@ -857,6 +896,32 @@ void UIMGRagdollComponent::UpdateBodySimulation(float) {}
 void UIMGRagdollComponent::StopBodySimulation(USkeletalMeshComponent&) {}
 void UIMGRagdollComponent::ReleaseBodyResources() {}
 
+void UIMGRagdollComponent::UpdateBodyReferenceFrame()
+{
+	if (!IsRagdollBodyActive(ActiveState.Session) || BodySessionState.Mesh->GetAttachParent()
+		|| !Movement->UpdatedComponent || !SavedMeshState
+		|| SavedMeshState->AttachParent.Get() != Character->GetRootComponent())
+	{
+		return;
+	}
+	USkeletalMeshComponent& Mesh = *BodySessionState.Mesh.Get();
+	FTransform Relative = SavedMeshState->RelativeTransform;
+	Relative.AddToTranslation(Character->GetBaseTranslationOffset() - SavedMeshState->CharacterMeshOffset);
+	if (SavedMeshState->AttachSocket.IsNone())
+	{
+		Relative.SetRotation(Character->GetBaseRotationOffset());
+	}
+	const FTransform Target = Relative * Movement->UpdatedComponent->GetComponentTransform();
+	if (!Target.IsValid())
+	{
+		return;
+	}
+	// Run before Mesh.PrimaryComponentTick so the proxy, pose and physical blending share one frame.
+	// Only move the coordinate frame; explicit whole-body correction remains in TranslateBody.
+	Mesh.MoveComponent(Target.GetLocation() - Mesh.GetComponentLocation(), Target.GetRotation(),
+		false, nullptr, MOVECOMP_SkipPhysicsMove, ETeleportType::None);
+}
+
 void UIMGRagdollComponent::TranslateBody(USkeletalMeshComponent& Mesh, const FVector& Delta)
 {
 	if (Delta.ContainsNaN() || Delta.IsNearlyZero())
@@ -877,6 +942,11 @@ void UIMGRagdollComponent::TranslateBody(USkeletalMeshComponent& Mesh, const FVe
 		}
 		Transform.AddToTranslation(Delta);
 		Body->SetBodyTransform(Transform, ETeleportType::TeleportPhysics);
+	}
+	// Presentation correction moves the reference frame; it is not physical rolling velocity.
+	if (BodySessionState.Mesh.Get() == &Mesh && BodySessionState.AnimationCOMSampleTime >= 0.0)
+	{
+		BodySessionState.AnimationCOMLocation += Delta;
 	}
 }
 
@@ -908,7 +978,7 @@ void UIMGRagdollComponent::HandleCapsuleCorrection(int32 Session, const FVector&
 
 void UIMGRagdollComponent::UpdateOwnerBodyCorrection(USkeletalMeshComponent& Mesh, float DeltaTime)
 {
-	FIMGRagdollBodyReference Reference;
+	FRagdollBodyReference Reference;
 	if (Movement->GetRagdollBodyReference(BodySessionState.Session, Reference))
 	{
 		BodySessionState.ApprovedPelvisOffset = FVector(Reference.PelvisLocation) - FVector(Reference.CapsuleLocation);
@@ -938,7 +1008,13 @@ void UIMGRagdollComponent::UpdateOwnerBodyCorrection(USkeletalMeshComponent& Mes
 	}
 
 	FVector Step = BodySessionState.OwnerCorrectionRemaining;
-	if (Step.SizeSquared() < FMath::Square(FMath::Max(IMGRagdollBody::MinDistanceLimit, HardCorrectionDistance)))
+	if (Step.SizeSquared() <= FMath::Square(IMGRagdollBody::OwnerCorrectionDeadZone))
+	{
+		BodySessionState.OwnerCorrectionRemaining = FVector::ZeroVector;
+		return;
+	}
+	if (Step.SizeSquared() > FMath::Square(IMGRagdollBody::OwnerCorrectionFinishDistance)
+		&& Step.SizeSquared() < FMath::Square(FMath::Max(IMGRagdollBody::MinDistanceLimit, HardCorrectionDistance)))
 	{
 		const float Alpha = 1.0f - FMath::Exp(-DeltaTime / FMath::Max(IMGRagdollBody::MinCorrectionTime, OwnerCorrectionTime));
 		Step *= Alpha;
@@ -954,7 +1030,7 @@ void UIMGRagdollComponent::UpdateOwnerBodyCorrection(USkeletalMeshComponent& Mes
 
 bool UIMGRagdollComponent::SampleRemoteBodyReference(FVector& OutTarget, FVector& OutVelocity)
 {
-	FIMGRagdollBodyReference Reference;
+	FRagdollBodyReference Reference;
 	if (!Movement->GetRagdollBodyReference(BodySessionState.Session, Reference))
 	{
 		BodySessionState.RemoteReferences.Reset();
@@ -990,14 +1066,14 @@ bool UIMGRagdollComponent::SampleRemoteBodyReference(FVector& OutTarget, FVector
 	const double Delay = FMath::Min(static_cast<double>(RemoteInterpolationTime),
 		static_cast<double>(ActiveState.Settings.MaxTargetAge));
 	const double TargetTime = FMath::Max(BodySessionState.RemotePresentationTime,
-		IMGRagdollBody::GetServerClockSeconds(*Character, GetWorld()) - Delay);
+		GetRagdollServerTime() - Delay);
 	BodySessionState.RemotePresentationTime = TargetTime;
 	FVector Position = Samples[0].PelvisLocation;
 	OutVelocity = Samples[0].Velocity;
 	for (int32 Index = 1; Index < Samples.Num(); ++Index)
 	{
-		const FIMGRagdollBodyReference& A = Samples[Index - 1];
-		const FIMGRagdollBodyReference& B = Samples[Index];
+		const FRagdollBodyReference& A = Samples[Index - 1];
+		const FRagdollBodyReference& B = Samples[Index];
 		if (TargetTime <= B.ServerTime)
 		{
 			const double Span = B.ServerTime - A.ServerTime;
@@ -1117,7 +1193,7 @@ void UIMGRagdollComponent::PrepareBodyRecovery()
 	Mesh.SnapshotPose(RecoveryHold.Snapshot.Pose);
 	RecoveryHold.MeshAsset = Mesh.GetSkeletalMeshAsset();
 	RecoveryHold.Snapshot.MeshWorldTransform = Mesh.GetComponentTransform();
-	RecoveryHold.BodyState.Capture(Mesh, *Character);
+	FSavedMeshBodyState::CaptureBodies(Mesh, RecoveryHold.HeldBodies);
 	const int32 PelvisIndex = Mesh.GetBoneIndex(PelvisBone);
 	RecoveryHold.Snapshot.PelvisWorldLocation = PelvisIndex != INDEX_NONE
 		? Mesh.GetBoneTransform(PelvisIndex).GetLocation()
@@ -1143,16 +1219,17 @@ void UIMGRagdollComponent::PrepareBodyRecovery()
 	Mesh.bPauseAnims = true;
 	BodySessionState.bRecovering = true;
 	BodySessionState.OwnerCorrectionRemaining = FVector::ZeroVector;
+	RefreshRagdollPresentation(0.f);
 
 	// Keep the detached component's final rendered pose until the animation adapter takes the snapshot.
 }
 
-bool UIMGRagdollComponent::GetRecoveryPose(int32 ExpectedSession, FIMGRagdollPoseSnapshot& OutSnapshot) const
+bool UIMGRagdollComponent::GetRecoveryPose(int32 ExpectedSession, FRagdollPoseSnapshot& OutSnapshot) const
 {
-	OutSnapshot = FIMGRagdollPoseSnapshot();
+	OutSnapshot = FRagdollPoseSnapshot();
 	if (ExpectedSession == 0
 		|| ExpectedSession != ActiveState.Session
-		|| ActiveState.Phase != EIMGRagdollPhase::Recovering
+		|| ActiveState.Phase != ERagdollPhase::Recovering
 		|| !RecoveryHold.Snapshot.IsValid()
 		|| !Character.IsValid()
 		|| !Character->GetMesh()
@@ -1170,7 +1247,7 @@ bool UIMGRagdollComponent::ReleaseRecoveryHold(int32 ExpectedSession)
 	if (!IsRagdollAvailable()
 		|| ExpectedSession == 0
 		|| ExpectedSession != ActiveState.Session
-		|| ActiveState.Phase != EIMGRagdollPhase::Recovering
+		|| ActiveState.Phase != ERagdollPhase::Recovering
 		|| !Movement.IsValid()
 		|| !Movement->IsRagdollRecoveryReady())
 	{
@@ -1201,16 +1278,16 @@ bool UIMGRagdollComponent::HandOffRagdollBody(int32 ExpectedSession)
 		Movement->ClearRagdollFollowTarget(this, BodySessionState.Session);
 	}
 	ReleaseBody(/*bKeepPhysics=*/true, /*bResumeHeldBody=*/true);
-	SetBodyIssue(EIMGRagdollBodyIssue::BodyHandedOff);
+	SetBodyIssue(ERagdollBodyIssue::BodyHandedOff);
 	return true;
 }
 
 bool UIMGRagdollComponent::GetTransitionPose(
 	int32 ExpectedSession,
 	int32 ExpectedRevision,
-	FIMGRagdollPoseSnapshot& OutSnapshot) const
+	FRagdollPoseSnapshot& OutSnapshot) const
 {
-	OutSnapshot = FIMGRagdollPoseSnapshot();
+	OutSnapshot = FRagdollPoseSnapshot();
 	if (!IsTransitionReady(ExpectedSession, ExpectedRevision)
 		|| TransitionTracker.ReadyRevision != ExpectedRevision
 		|| !RecoveryHold.Snapshot.IsValid()
@@ -1244,7 +1321,7 @@ bool UIMGRagdollComponent::ReleaseTransitionPose(int32 ExpectedSession, int32 Ex
 	if (bDiscard)
 	{
 		TransitionTracker.ReadyRevision = static_cast<uint16>(ExpectedRevision);
-		EndLocalSession(EIMGRagdollEndReason::Transferred);
+		EndLocalSession(ERagdollEndReason::Transferred);
 	}
 	else
 	{
@@ -1283,7 +1360,7 @@ void UIMGRagdollComponent::ReleaseBody(bool bKeepPhysics, bool bResumeHeldBody)
 		if (bKeepPhysics && bResumeHeldBody && bWasRecovering && bRestoreBodies)
 		{
 			IMGRagdollBody::RetireKinematicUpdate(*Mesh);
-			for (const FSavedBodyInstanceState& Saved : RecoveryHold.BodyState.Bodies)
+			for (const FSavedBodyInstanceState& Saved : RecoveryHold.HeldBodies)
 			{
 				FBodyInstance* Body = Mesh->GetBodyInstance(Saved.BoneName);
 				if (!Body || !Body->IsValidBodyInstance())
@@ -1296,11 +1373,11 @@ void UIMGRagdollComponent::ReleaseBody(bool bKeepPhysics, bool bResumeHeldBody)
 					Body->SetShapeCollisionEnabled(Index, Saved.ShapeCollisions[Index]);
 				}
 			}
-			Mesh->bPauseAnims = SavedMeshState.bPauseAnims;
+			Mesh->bPauseAnims = SavedMeshState ? SavedMeshState->bPauseAnims : false;
 			Mesh->SetComponentTickEnabled(true);
 			Mesh->SetAllBodiesSimulatePhysics(true);
 			Mesh->SetAllBodiesPhysicsBlendWeight(1.f);
-			for (const FSavedBodyInstanceState& Saved : RecoveryHold.BodyState.Bodies)
+			for (const FSavedBodyInstanceState& Saved : RecoveryHold.HeldBodies)
 			{
 				if (FBodyInstance* Body = Mesh->GetBodyInstance(Saved.BoneName); Body && Body->IsValidBodyInstance())
 				{
@@ -1309,16 +1386,28 @@ void UIMGRagdollComponent::ReleaseBody(bool bKeepPhysics, bool bResumeHeldBody)
 				}
 			}
 		}
-		if (!bKeepPhysics)
+		if (!bKeepPhysics && SavedMeshState)
 		{
-			SavedMeshState.Restore(*Mesh, Character.Get(), BodyCollisionProfile, bRestoreBodies);
+			const bool bRestoringAttachment = !Mesh->GetAttachParent() && SavedMeshState->AttachParent.IsValid();
+			const FTransform PreviousComponentTransform = Mesh->GetComponentTransform();
+			SavedMeshState->Restore(*Mesh, Character.Get(), BodyCollisionProfile, bRestoreBodies);
 			if (Movement.IsValid())
 			{
 				Movement->ResetRagdollMeshSmoothing(Session);
+			}
+			if (UIMGCharacterMeshComponent* CharacterMesh = Cast<UIMGCharacterMeshComponent>(Mesh);
+				CharacterMesh && bRestoringAttachment && Mesh->GetAttachParent() == SavedMeshState->AttachParent.Get())
+			{
+				// Consumers can run before the next animation evaluation; rebase the published pose after all frame changes.
+				CharacterMesh->RebaseFinalizedPose(PreviousComponentTransform);
 			}
 		}
 	}
 
 	BodySessionState.ResetActiveBody();
-	SavedMeshState.Reset();
+	if (SavedMeshState)
+	{
+		SavedMeshState->Reset();
+	}
+	RefreshRagdollPresentation(0.f);
 }

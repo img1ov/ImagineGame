@@ -195,13 +195,14 @@ bool FIMGCharacterPartList::SpawnActorForEntry(FIMGAppliedCharacterPartEntry& En
 					}
 					if (USkeletalMeshComponent* SourceMesh = Cast<USkeletalMeshComponent>(ComponentToAttachTo))
 					{
-						UIMGRagdollComponent* BodyCoordinator = SourceMesh->GetOwner()->FindComponentByClass<UIMGRagdollComponent>();
+						UIMGRagdollComponent* BodyCoordinator = UIMGRagdollComponent::FindRagdollComponent(SourceMesh->GetOwner());
 						TInlineComponentArray<USkeletalMeshComponent*> PartMeshes;
 						SpawnedActor->GetComponents(PartMeshes);
 						for (USkeletalMeshComponent* PartMesh : PartMeshes)
 						{
-							// CopyPose/retarget needs the source's EndPhysics blend, not only its primary animation tick.
-							PartMesh->SetTickGroup(TG_PostPhysics);
+							// Timer/latent recovery handoffs run after PostPhysics and can rebase the source pose.
+							// Consume it in the same frame, after both physics blending and those handoffs have finished.
+							PartMesh->SetTickGroup(TG_PostUpdateWork);
 							PartMesh->AddTickPrerequisiteComponent(SourceMesh);
 							if (BodyCoordinator)
 							{

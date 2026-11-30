@@ -7,7 +7,7 @@
 #include "GameFramework/Character.h"
 #include "Templates/UnrealTemplate.h"
 
-bool FIMGStanceStateMachine::TransitionTo(UIMGCharacterMovementComponent& Movement, EIMGStance NewStance, bool bClientSimulation)
+bool FStanceStateMachine::TransitionTo(UIMGCharacterMovementComponent& Movement, EIMGStance NewStance, bool bClientSimulation)
 {
 	AIMGCharacter* Character = Cast<AIMGCharacter>(Movement.CharacterOwner.Get());
 	if (!Character
@@ -43,7 +43,7 @@ bool FIMGStanceStateMachine::TransitionTo(UIMGCharacterMovementComponent& Moveme
 	return true;
 }
 
-bool FIMGStanceStateMachine::RequestTransition(UIMGCharacterMovementComponent& Movement, EIMGStance NewStance)
+bool FStanceStateMachine::RequestTransition(UIMGCharacterMovementComponent& Movement, EIMGStance NewStance)
 {
 	if (!Movement.CharacterOwner
 		|| Movement.CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy
@@ -58,7 +58,7 @@ bool FIMGStanceStateMachine::RequestTransition(UIMGCharacterMovementComponent& M
 	return bTransitionInProgress || ReconcileDesiredStance(Movement);
 }
 
-void FIMGStanceStateMachine::SetDesiredStance(EIMGStance NewStance)
+void FStanceStateMachine::SetDesiredStance(EIMGStance NewStance)
 {
 	if (static_cast<uint8>(NewStance) <= static_cast<uint8>(EIMGStance::Crawl))
 	{
@@ -66,7 +66,7 @@ void FIMGStanceStateMachine::SetDesiredStance(EIMGStance NewStance)
 	}
 }
 
-bool FIMGStanceStateMachine::ReconcileDesiredStance(UIMGCharacterMovementComponent& Movement)
+bool FStanceStateMachine::ReconcileDesiredStance(UIMGCharacterMovementComponent& Movement)
 {
 	const EIMGStance RequestedStance = DesiredStance;
 	if (TransitionTo(Movement, RequestedStance))
@@ -81,7 +81,7 @@ bool FIMGStanceStateMachine::ReconcileDesiredStance(UIMGCharacterMovementCompone
 	return false;
 }
 
-bool FIMGStanceStateMachine::ApplyReplicatedStance(UIMGCharacterMovementComponent& Movement, EIMGStance ReplicatedStance)
+bool FStanceStateMachine::ApplyReplicatedStance(UIMGCharacterMovementComponent& Movement, EIMGStance ReplicatedStance)
 {
 	if (static_cast<uint8>(ReplicatedStance) > static_cast<uint8>(EIMGStance::Crawl))
 	{
@@ -92,7 +92,7 @@ bool FIMGStanceStateMachine::ApplyReplicatedStance(UIMGCharacterMovementComponen
 	return TransitionTo(Movement, ReplicatedStance, true);
 }
 
-void FIMGStanceStateMachine::UpdateCurrentState(UIMGCharacterMovementComponent& Movement)
+void FStanceStateMachine::UpdateCurrentState(UIMGCharacterMovementComponent& Movement)
 {
 	if (CurrentStance != EIMGStance::Stand && !Movement.CanEnterStance(CurrentStance))
 	{
@@ -334,7 +334,7 @@ void UIMGCharacterMovementComponent::UpdateCharacterStateBeforeMovement(float De
 		return;
 	}
 
-	if (GetRagdollSimulationState().Phase == EIMGRagdollPhase::Simulating && !RagdollRuntime.bAwaitingInitialInput)
+	if (GetRagdollSimulationState().Phase == ERagdollPhase::Simulating && !RagdollRuntime.bAwaitingInitialInput)
 	{
 		if (CharacterOwner && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy && MovementMode != MOVE_None)
 		{

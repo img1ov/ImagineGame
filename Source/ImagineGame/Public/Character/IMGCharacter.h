@@ -31,6 +31,10 @@ class UIMGCharacterMeshComponent : public USkeletalMeshComponent
 {
 	GENERATED_BODY()
 
+public:
+	/** Publish the existing pose in a new component frame without evaluating animation or moving bodies. */
+	UE_API void RebaseFinalizedPose(const FTransform& PreviousComponentTransform, const FPoseSnapshot* Snapshot = nullptr);
+
 protected:
 	UE_API virtual bool MoveComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,
 		FHitResult* OutHit, EMoveComponentFlags MoveFlags, ETeleportType Teleport) override;
@@ -106,7 +110,7 @@ class AIMGCharacter : public AModularCharacter, public IAbilitySystemInterface, 
 {
 	GENERATED_BODY()
 	friend class UIMGCharacterMovementComponent;
-	friend struct FIMGStanceStateMachine;
+	friend struct FStanceStateMachine;
 
 public:
 

@@ -301,6 +301,8 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 	Request->Montage = Selection.Montage;
 	Request->StartTime = Selection.StartTime;
 	Request->PlayRate = Selection.PlayRate;
+	Request->bHasHintFrontLedge = LocalCandidate.bHasFrontLedge;
+	Request->HintFrontLedge = LocalCandidate.bHasFrontLedge ? LocalCandidate.FrontLedge.GetLocation() : FVector::ZeroVector;
 	if (UE_LOG_ACTIVE(LogIMGTraversal, Verbose))
 	{
 		LogTraversalEvent(TEXT("LocalRequestPrepared"), [&]() { return FString::Printf(
@@ -439,7 +441,8 @@ bool UIMGGameplayAbility_Traversal::ResolveTraversalRequest(const FIMGTraversalT
 			LogTraversalEvent(TEXT("ServerRequestRejected"), [&]() { return TEXT("Invalid planar request direction or movement intent"); }, true);
 			return false;
 		}
-		if (!Component->Detect(OutCandidate, Failure, Request.Direction.GetSafeNormal2D(), RequestSource))
+		if (!Component->DetectForRemoteRequest(OutCandidate, Failure, Request.Direction.GetSafeNormal2D(), RequestSource,
+		        Request.bHasHintFrontLedge ? &Request.HintFrontLedge : nullptr))
 		{
 			LogTraversalEvent(TEXT("ServerDetectionRejected"), [&]() { return FString::Printf(TEXT("%s Direction=%s Intent=%s"),
 			    *UEnum::GetValueAsString(Failure), *Request.Direction.ToCompactString(), *Request.MovementIntent.ToCompactString()); }, true);
@@ -531,6 +534,7 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	}
 	GroundHandoffFailedHandle = Component->OnGroundHandoffFailed.AddUObject(this, &ThisClass::OnGroundHandoffFailed);
 	GroundHandoffSucceededHandle = Component->OnGroundHandoffSucceeded.AddUObject(this, &ThisClass::OnGroundHandoffSucceeded);
+	GroundExitLeftGroundHandle = Component->OnGroundExitLeftGround.AddUObject(this, &ThisClass::OnGroundExitLeftGround);
 	LocalCandidate = Candidate;
 	bTraversalStarted = true;
 	RegisterCorrectionFilter();
@@ -763,11 +767,27 @@ void UIMGGameplayAbility_Traversal::OnGroundHandoffSucceeded()
 	if (bMontageCompleted && IsActive() && !bIsAbilityEnding) { K2_EndAbility(); }
 }
 
+void UIMGGameplayAbility_Traversal::OnGroundExitLeftGround()
+{
+	if (IsActive() && !bIsAbilityEnding && CurrentActorInfo)
+	{
+		LogTraversalEvent(TEXT("GroundExitLeftGround"),
+		    [&]() { return TEXT("Character left ground support during GroundExit tail; ending traversal cleanly"); });
+		bMontageCompleted = true;
+		K2_EndAbility();
+	}
+}
+
 void UIMGGameplayAbility_Traversal::OnGroundHandoffFailed()
 {
 	if (IsActive() && !bIsAbilityEnding && CurrentActorInfo)
 	{
-		LogTraversalEvent(TEXT("GroundHandoffFailed"), [&]() { return TEXT("Ground support lost or capsule recovery failed"); }, true);
+		LogTraversalEvent(TEXT("GroundHandoffFailed"), [&]()
+		{
+			const UIMGTraversalComponent* Component = ActiveComponent.Get();
+			const FString& Reason = Component ? Component->GetLastGroundHandoffFailure() : FString();
+			return Reason.IsEmpty() ? FString(TEXT("Ground support lost or capsule recovery failed")) : Reason;
+		}, true);
 		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 	}
 }
@@ -809,15 +829,38 @@ void UIMGGameplayAbility_Traversal::FilterClientCorrection(
 	// A recorded timestamp cannot identify a move after another timestamp-reset cycle. Fail open then.
 	const double Age = World->GetTimeSeconds() - CorrectionFilterStartTime;
 	if (!FMath::IsFinite(Movement->MinTimeBetweenTimeStampResets) || Age < 0.0 ||
-	    Age >= Movement->MinTimeBetweenTimeStampResets * 0.5 ||
-	    !PreTraversalMoveTimeStamps.Contains(Response.ClientAdjustment.TimeStamp))
+	    Age >= Movement->MinTimeBetweenTimeStampResets * 0.5)
 	{
 		return;
 	}
-	bDiscardCorrection = true;
-	LogTraversalEvent(TEXT("PreTraversalCorrectionDiscarded"), [&]() { return FString::Printf(
-	    TEXT("Move=%.6f ServerMode=%u; native ACK retained, current traversal execution retained"),
-	    Response.ClientAdjustment.TimeStamp, Response.ClientAdjustment.MovementMode); });
+	if (PreTraversalMoveTimeStamps.Contains(Response.ClientAdjustment.TimeStamp))
+	{
+		bDiscardCorrection = true;
+		LogTraversalEvent(TEXT("PreTraversalCorrectionDiscarded"), [&]() { return FString::Printf(
+		    TEXT("Move=%.6f ServerMode=%u; native ACK retained, current traversal execution retained"),
+		    Response.ClientAdjustment.TimeStamp, Response.ClientAdjustment.MovementMode); });
+		return;
+	}
+	// Early predicted moves can reach the server before TargetData enters Flying; authority rejection ends via GAS.
+	const UIMGTraversalComponent* Component = ActiveComponent.Get();
+	const double PreAuthorityWindow = FMath::Clamp(
+	    FMath::IsFinite(TargetDataTimeout) ? static_cast<double>(TargetDataTimeout) : 2.0, 0.2, 1.5);
+	if (Component && Component->OwnsExecution(ActiveExecutionId) && !Component->IsAuthorityExecutionConfirmed() &&
+	    Component->GetActiveTraversalState().MovementPhase == EIMGTraversalMovementPhase::Warping &&
+	    Age < PreAuthorityWindow && !Response.bRootMotionMontageCorrection && !Response.bRootMotionSourceCorrection)
+	{
+		TEnumAsByte<EMovementMode> ServerMode(MOVE_None), ServerGroundMode(MOVE_None);
+		uint8 ServerCustomMode = 0;
+		Movement->UnpackNetworkMovementMode(
+		    Response.ClientAdjustment.MovementMode, ServerMode, ServerCustomMode, ServerGroundMode);
+		if (ServerMode == MOVE_Walking || ServerMode == MOVE_NavWalking || ServerMode == MOVE_Falling)
+		{
+			bDiscardCorrection = true;
+			LogTraversalEvent(TEXT("PreAuthorityTraversalCorrectionDiscarded"), [&]() { return FString::Printf(
+			    TEXT("Move=%.6f Age=%.3f ServerMode=%u; awaiting authority traversal confirmation"),
+			    Response.ClientAdjustment.TimeStamp, Age, static_cast<uint8>(ServerMode)); });
+		}
+	}
 }
 
 void UIMGGameplayAbility_Traversal::ClearCorrectionFilter()
@@ -1114,10 +1157,12 @@ void UIMGGameplayAbility_Traversal::EndAbility(const FGameplayAbilitySpecHandle 
 			Component->OnTraversalUnavailable.Remove(TraversalUnavailableHandle);
 			Component->OnGroundHandoffFailed.Remove(GroundHandoffFailedHandle);
 			Component->OnGroundHandoffSucceeded.Remove(GroundHandoffSucceededHandle);
+			Component->OnGroundExitLeftGround.Remove(GroundExitLeftGroundHandle);
 		}
 		TraversalUnavailableHandle.Reset();
 		GroundHandoffFailedHandle.Reset();
 		GroundHandoffSucceededHandle.Reset();
+		GroundExitLeftGroundHandle.Reset();
 		ClearCorrectionFilter();
 		DelayLocalRetry();
 		SendPendingTargetDataCancellation();

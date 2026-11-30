@@ -19,59 +19,68 @@ public:
 	bool FindRecoveryTransform(
 		const UIMGCharacterMovementComponent& Movement,
 		FTransform& OutTransform,
-		EIMGRagdollIssue& OutIssue,
-		const FVector& BodyLocalOffset) const;
-
-	bool ValidateRecoveryTransform(
-		const UIMGCharacterMovementComponent& Movement,
-		const FTransform& Transform,
-		EIMGRagdollIssue& OutIssue,
+		ERagdollIssue& OutIssue,
 		const FVector& BodyLocalOffset) const;
 
 	bool FindExitTransform(
 		const UIMGCharacterMovementComponent& Movement,
 		FTransform& OutTransform,
-		EIMGRagdollIssue& OutIssue) const;
+		ERagdollIssue& OutIssue) const;
 
-	bool ValidateExitTransform(
-		const UIMGCharacterMovementComponent& Movement,
-		const FTransform& Transform,
-		EIMGRagdollIssue& OutIssue) const;
+	bool ValidatePlacementInput(const UIMGCharacterMovementComponent& Movement,
+		const FTransform& Transform, ERagdollIssue& OutIssue, const FVector& BodyLocalOffset) const;
 
 	bool ValidateTransitionTransform(
 		const UIMGCharacterMovementComponent& Movement,
 		const FTransform& Transform,
 		bool bRequireFloor,
-		EIMGRagdollIssue& OutIssue,
+		ERagdollIssue& OutIssue,
 		const FVector& BodyLocalOffset) const;
 
 	void ApplyRecoveryTransform(UIMGCharacterMovementComponent& Movement, const FTransform& Transform);
 
-	FIMGRagdollMovementInput Input;
+	FRagdollMovementInput Input;
 
 private:
+	bool ValidateFollowTarget(
+		const UIMGCharacterMovementComponent& Movement,
+		const FRagdollRepState& State,
+		FVector& OutPelvisLocation,
+		FVector& OutTargetLocation,
+		ERagdollIssue& OutIssue) const;
+	bool IsFollowPathBlocked(const UIMGCharacterMovementComponent& Movement,
+		const FVector& PreviousPelvis, const FVector& PelvisLocation) const;
 	bool ResolveWalkableFloorPosition(
 		const UIMGCharacterMovementComponent& Movement, const FQuat& Rotation,
 		const FCollisionQueryParams& Query, const FCollisionResponseParams& Responses,
-		FVector& InOutPosition, EIMGRagdollIssue& OutIssue) const;
+		FVector& InOutPosition, ERagdollIssue& OutIssue) const;
 	void NormalizeStance(UIMGCharacterMovementComponent& Movement);
 	bool GetBodyLocation(
 		const UIMGCharacterMovementComponent& Movement,
 		FVector& OutLocation,
-		EIMGRagdollIssue& OutIssue) const;
+		ERagdollIssue& OutIssue) const;
 
 	bool FindPlacement(
 		const UIMGCharacterMovementComponent& Movement,
 		bool bRequireFloor,
 		FTransform& OutTransform,
-		EIMGRagdollIssue& OutIssue,
+		ERagdollIssue& OutIssue,
 		const FVector& BodyLocalOffset) const;
 
 	bool ValidatePlacement(
 		const UIMGCharacterMovementComponent& Movement,
 		const FTransform& Transform,
 		bool bRequireFloor,
-		EIMGRagdollIssue& OutIssue,
+		ERagdollIssue& OutIssue,
+		const FVector& BodyLocalOffset) const;
+
+	bool ValidatePlacementWithContext(
+		const UIMGCharacterMovementComponent& Movement,
+		const struct FRagdollPlacementContext& Context,
+		const FTransform& Transform,
+		bool bRequireFloor,
+		bool bSkipFloorSweep,
+		ERagdollIssue& OutIssue,
 		const FVector& BodyLocalOffset) const;
 
 	// Saved capsule collision state

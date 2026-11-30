@@ -123,6 +123,7 @@ private:
 	void OnTraversalUnavailable();
 	void OnGroundHandoffFailed();
 	void OnGroundHandoffSucceeded();
+	void OnGroundExitLeftGround();
 	void FilterClientCorrection(const FCharacterMoveResponseDataContainer& Response, bool& bDiscardCorrection);
 	void RegisterCorrectionFilter();
 	void ClearCorrectionFilter();
@@ -147,6 +148,7 @@ private:
 	FDelegateHandle TraversalUnavailableHandle;
 	FDelegateHandle GroundHandoffFailedHandle;
 	FDelegateHandle GroundHandoffSucceededHandle;
+	FDelegateHandle GroundExitLeftGroundHandle;
 	FDelegateHandle NetworkTerminationHandle;
 	FTimerHandle TargetCheckTimer;
 	TWeakObjectPtr<UIMGCharacterMovementComponent> FilteredMovement;

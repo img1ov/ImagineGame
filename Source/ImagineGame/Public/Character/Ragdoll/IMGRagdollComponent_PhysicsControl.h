@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Character/Ragdoll/IMGRagdollComponent.h"
-#include "PhysicsEngine/ConstraintInstance.h"
 #include "IMGRagdollComponent_PhysicsControl.generated.h"
 
 class UPhysicsControlAsset;
@@ -14,6 +13,8 @@ class IMAGINEGAME_API UIMGRagdollComponent_PhysicsControl : public UIMGRagdollCo
 	GENERATED_BODY()
 
 public:
+	UIMGRagdollComponent_PhysicsControl(const FObjectInitializer& ObjectInitializer);
+	virtual ~UIMGRagdollComponent_PhysicsControl() override;
 	/** Local execution resource; neither this component nor its controls are a second network authority. */
 	UFUNCTION(BlueprintPure, Category = "IMG|Ragdoll|PhysicsControl")
 	UPhysicsControlComponent* GetPhysicsControlComponent() const;
@@ -75,6 +76,7 @@ private:
 	bool HasExplicitControlComponent() const;
 	bool ResolveControlComponent();
 	bool CreateControls(USkeletalMeshComponent& Mesh, FName Profile);
+	bool UpdateControlSimulation(USkeletalMeshComponent& Mesh, float DeltaTime);
 	bool HasValidControls() const;
 	bool StartDefaultBodySimulation(USkeletalMeshComponent& Mesh);
 	bool ApplyPhysicalAnimationMesh(USkeletalMeshComponent& Mesh);
@@ -82,27 +84,40 @@ private:
 	void ClearControls();
 	bool ValidateCreatedControls() const;
 
+	struct FControlSetupState
+	{
+		TSoftObjectPtr<UPhysicsControlAsset> PreviousControlAsset;
+		TSoftObjectPtr<UPhysicsControlAsset> ActiveControlAsset;
+		TArray<FName> OwnedControls;
+		TArray<FName> OwnedModifiers;
+		bool bCreatedControlComponent = false;
+		bool bOwnsControlSetup = false;
+		bool bControlsVerified = false;
+		bool bPreviousTickEnabled = false;
+	};
+
+	struct FDefaultPhysicalAnimationState
+	{
+		FBodyStartFailureRecord Identity;
+		TSharedPtr<FSavedMeshBodyState> SavedMeshState;
+		TArray<TPair<FName, FName>> LegCollisionPairs;
+		TWeakObjectPtr<UPhysicsControlAsset> ControlAsset;
+		FName AppliedProfile;
+		FName AppliedConstraintProfile;
+		bool bProfileApplied = false;
+		bool bSetupFailed = false;
+		bool bChangingProfile = false;
+		bool bBodiesInvalidated = false;
+
+		bool MatchesSetup(const USkeletalMeshComponent& Mesh, const UPhysicsControlAsset* Asset,
+			FName Profile, FName ConstraintProfile) const;
+		void ResetMetadata();
+	};
+
 	UPROPERTY(Transient)
 	TObjectPtr<UPhysicsControlComponent> RuntimeControlComponent;
 
-	TSoftObjectPtr<UPhysicsControlAsset> PreviousControlAsset;
-	TSoftObjectPtr<UPhysicsControlAsset> ActiveControlAsset;
-	TArray<FName> OwnedControls;
-	TArray<FName> OwnedModifiers;
-	bool bCreatedControlComponent = false;
-	bool bOwnsControlSetup = false;
-	bool bPreviousTickEnabled = false;
-
-	// Normal-profile state is restored before the base executor captures a ragdoll session.
-	FBodyStartFailureRecord DefaultBodyIdentity;
-	FSavedMeshBodyState SavedDefaultMeshState;
-	TMap<int32, FConstraintProfileProperties> SavedDefaultConstraintProfiles;
-	TMap<FName, TArray<FName>> DefaultLegCollisionPairs;
-	TWeakObjectPtr<UPhysicsControlAsset> DefaultControlAsset;
-	FName AppliedDefaultProfile;
-	FName AppliedConstraintProfile;
-	bool bDefaultProfileApplied = false;
-	bool bDefaultSetupFailed = false;
-	bool bChangingDefaultProfile = false;
-	bool bDefaultBodiesInvalidated = false;
+	FControlSetupState ControlSetup;
+	// Ambient PhysicalAnimation runs outside ragdoll sessions and restores cleanly before ragdoll capture.
+	FDefaultPhysicalAnimationState DefaultState;
 };

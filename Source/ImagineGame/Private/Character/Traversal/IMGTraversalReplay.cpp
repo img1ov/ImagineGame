@@ -538,8 +538,6 @@ void UIMGTraversalComponent::HandleClientCorrectionApplied(
 {
 	const uint32* RecordedExecution = ReplayMoveExecutions.Find(&Move);
 	if (!RecordedExecution || *RecordedExecution != ExecutionId || !ReplaySession || !ReplaySession->bValid ||
-	    ActiveState.GroundHandoffTime < 0.f ||
-	    (Move.RootMotionMontage.IsValid() && Move.RootMotionMontage != ActiveState.Montage.Get()) ||
 	    !BoundMovement.IsValid())
 	{
 		return;
@@ -547,10 +545,38 @@ void UIMGTraversalComponent::HandleClientCorrectionApplied(
 	TEnumAsByte<EMovementMode> Mode(MOVE_None), GroundMode(MOVE_None);
 	uint8 CustomMode = 0;
 	BoundMovement->UnpackNetworkMovementMode(Response.ClientAdjustment.MovementMode, Mode, CustomMode, GroundMode);
+	if (Mode == MOVE_Flying || Response.bRootMotionMontageCorrection)
+	{
+		bAuthorityExecutionConfirmed = true;
+	}
+	if (ActiveState.GroundHandoffTime < 0.f ||
+	    (Move.RootMotionMontage.IsValid() && Move.RootMotionMontage != ActiveState.Montage.Get()))
+	{
+		return;
+	}
 	if (Mode != MOVE_Flying && Mode != MOVE_Walking && Mode != MOVE_NavWalking && Mode != MOVE_Falling)
 	{
 		ReplaySession->bValid = false;
 		return;
+	}
+	if (Mode != MOVE_Flying && bLocallyPredictedTraversal)
+	{
+		// A Walking/Falling response evaluated before authority started traversal must not masquerade as GroundHandoff.
+		if (!bAuthorityExecutionConfirmed)
+		{
+			return;
+		}
+		constexpr float PreHandoffMargin = 0.15f;
+		float MovePlayback = -1.f;
+		if (!Response.bRootMotionMontageCorrection && ActiveState.bActive &&
+		    ActiveState.MovementPhase == EIMGTraversalMovementPhase::Warping &&
+		    ReplicatedState.MovementPhase == EIMGTraversalMovementPhase::Warping &&
+		    Move.RootMotionMontage == ActiveState.Montage.Get() &&
+		    ReplaySession->Playback.GetPlaybackPosition(Move.RootMotionTrackPosition, MovePlayback) &&
+		    MovePlayback + PreHandoffMargin < ActiveState.GroundHandoffTime)
+		{
+			return;
+		}
 	}
 	// This is the authority's phase at the acknowledged move, not the latest OnRep snapshot.
 	ReplaySession->bGroundReleased = Mode != MOVE_Flying;

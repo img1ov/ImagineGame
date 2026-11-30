@@ -11,6 +11,7 @@
 - **收口超长参数列表。** 参数超过 6~7 个、尤其包含连续多个同类型 `float`/`bool` 阈值时，将同生命周期的配置或输入打包为具名结构体（附 `IsValid()` 与 `operator==`），避免调用端传参错位以及实现端手写逐字段 diff 与拷贝。
 - **私有状态分组与对称重置。** 复杂组件、GA、AnimNode 的私有成员必须按职责分块（如基础设施绑定、运行期快照、碰撞/Tick 依赖、阶段状态、预测/重放、重入守卫）。有独立生命周期的状态优先收口为带 `Reset()` 的私有子结构或会话对象，确保 `Begin` / `End` / `ReleaseBindings` / `OnPawnAvatarSet` 成对释放、不漏字段。
 - **单向依赖与最小暴露。** 跨子系统只读查询应在主责组件暴露窄接口（如 `MatchesActiveReplicatedMontage()`），禁止表现层（AnimNode、UI）反向依赖底层装配组件（如 `PawnExtension`、`ASC`）或每帧重复 `FindComponentByClass`。非公开实现类型不暴露到 `Public` 头文件（可用前向声明 + `TSharedPtr` + `.cpp` 默认析构）。
+- **通用结构体与枚举不机械加 `IMG` 前缀。** 通用概念或内部数据结构体/枚举（如 `FRagdollMovementInput`、`FRagdollRepState`、`FRagdollPlacementContext`、`FMovementRequestRuntime`、`FAutonomousMeshSmoothingState`、`FStanceStateMachine`、`ERagdollTargetStatus`、`ERagdollInjuryState`、`EGait` 等）直接用 `F<概念>` / `E<概念>` 命名，不因归属本模块而机械加 `IMG`；仅项目专有类、组件、GA 或框架级网络容器/自定义模式保留 `IMG` 前缀。涉及 `BlueprintType` `USTRUCT` / `UENUM` 改名时须同步确认或清理蓝图资产引用。
 - **控制流、常量与注释风格统一。**
   - 用早返回（Early Return）压平嵌套；同文件保持一致的多行大括号排版，不在同一文件里混用大量单行压缩 `if (...) { a(); return; }`。局部变量避免与成员同名；本工程 MSVC 将 C4458 遮蔽诊断作为错误。
   - 函数体内重复出现或有几何/策略含义的魔法数字统一提取到文件顶部匿名 `namespace` 具名 `constexpr`。

@@ -32,6 +32,13 @@ struct FIMGTraversalTargetData : public FGameplayAbilityTargetData
 	UPROPERTY()
 	float PlayRate = 1.f;
 
+	/** Advisory client ledge hint for disambiguating adjacent valid edges on the server; never trusted directly. */
+	UPROPERTY()
+	bool bHasHintFrontLedge = false;
+
+	UPROPERTY()
+	FVector_NetQuantize10 HintFrontLedge = FVector::ZeroVector;
+
 	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
 
 	virtual UScriptStruct* GetScriptStruct() const override

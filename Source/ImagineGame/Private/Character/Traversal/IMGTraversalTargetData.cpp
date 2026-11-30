@@ -40,6 +40,22 @@ bool FIMGTraversalTargetData::NetSerialize(FArchive& Ar, UPackageMap* Map, bool&
 	}
 	Ar << StartTime;
 	Ar << PlayRate;
+	uint8 HasHint = bHasHintFrontLedge ? 1 : 0;
+	Ar.SerializeBits(&HasHint, 1);
+	if (Ar.IsLoading())
+	{
+		bHasHintFrontLedge = HasHint != 0;
+	}
+	if (bHasHintFrontLedge)
+	{
+		bool bHintSuccess = false;
+		HintFrontLedge.NetSerialize(Ar, Map, bHintSuccess);
+		bOutSuccess &= bHintSuccess && !HintFrontLedge.ContainsNaN();
+	}
+	else if (Ar.IsLoading())
+	{
+		HintFrontLedge = FVector::ZeroVector;
+	}
 	bOutSuccess &= PackedSource <= static_cast<uint8>(EIMGTraversalRequestSource::AI) &&
 		PackedAction <= static_cast<uint8>(EIMGTraversalAction::Mantle) &&
 		FMath::IsFinite(StartTime) && StartTime >= 0.f && FMath::IsFinite(PlayRate) && PlayRate > 0.f;

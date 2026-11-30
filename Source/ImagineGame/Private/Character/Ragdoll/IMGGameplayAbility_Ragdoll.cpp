@@ -2,10 +2,12 @@
 
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
 #include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
+#include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Character/IMGHealthComponent.h"
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/PackageMapClient.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -17,7 +19,12 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGGameplayAbility_Ragdoll)
 
-bool FIMGRagdollRecoveryTargetData::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
+namespace IMGRagdollAbility
+{
+	constexpr double MaxTotalRagdollTimeMultiplier = 2.0;
+}
+
+bool FRagdollRecoveryTargetData::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
 	bOutSuccess = Map != nullptr;
 	if (!Map)
@@ -35,7 +42,7 @@ bool FIMGRagdollRecoveryTargetData::NetSerialize(FArchive& Ar, UPackageMap* Map,
 	{
 		Selection.Montage = Cast<UAnimMontage>(MontageObject);
 	}
-	Ar << Selection.StartTime << Selection.PlayRate;
+	Ar << Selection.StartTime << Selection.PlayRate << Selection.BodyLocalOffset;
 	bOutSuccess &= bLinearSuccess && bAngularSuccess && !Ar.IsError();
 	return true;
 }
@@ -71,6 +78,9 @@ bool UIMGGameplayAbility_Ragdoll::AreSettingsValid() const
 		FMath::IsFinite(CheckInterval) && CheckInterval > 0.f &&
 		FMath::IsFinite(SelectionRetryInterval) && SelectionRetryInterval > 0.f &&
 		FMath::IsFinite(MaxRagdollTime) && MaxRagdollTime >= MinimumRagdollTime + RequiredStableTime &&
+		FMath::IsFinite(SoftRecoveryDelay) && SoftRecoveryDelay >= 0.f &&
+		FMath::IsFinite(SoftRecoverySpeedMultiplier) && SoftRecoverySpeedMultiplier >= 1.f &&
+		FMath::IsFinite(MinSoftStableTime) && MinSoftStableTime > 0.f &&
 		FMath::IsFinite(RecoveryStartTimeout) && RecoveryStartTimeout > 0.f && !AdditionalVelocity.ContainsNaN();
 }
 
@@ -99,7 +109,7 @@ bool UIMGGameplayAbility_Ragdoll::CanActivateAbility(
 		return false;
 	}
 	return !ActorInfo->IsNetAuthority() ||
-		(Body->IsRagdollReady() && Body->GetRagdollPhase() == EIMGRagdollPhase::Inactive);
+		(Body->IsRagdollReady() && Body->GetRagdollPhase() == ERagdollPhase::Inactive);
 }
 
 bool UIMGGameplayAbility_Ragdoll::IsActionCurrent(uint16 ExpectedSession) const
@@ -137,6 +147,7 @@ void UIMGGameplayAbility_Ragdoll::ActivateAbility(FGameplayAbilitySpecHandle Han
 	const ACharacter* Character = Cast<ACharacter>(Action.Avatar.Get());
 	Action.Movement = Character ? Cast<UIMGCharacterMovementComponent>(Character->GetCharacterMovement()) : nullptr;
 	Action.ActivatedTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	Action.LastActivityTime = Action.ActivatedTime;
 	Action.PreviousCheckTime = Action.ActivatedTime;
 	Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
 	if (IsActionCurrent())
@@ -149,8 +160,11 @@ void UIMGGameplayAbility_Ragdoll::ActivateAbility(FGameplayAbilitySpecHandle Han
 		AbortAction(TEXT("Activation infrastructure unavailable"));
 		return;
 	}
+	Action.Body->OnRagdollStarted.AddUniqueDynamic(this, &ThisClass::HandleBodySessionEvent);
+	Action.Body->OnRecoveryStarted.AddUniqueDynamic(this, &ThisClass::HandleBodySessionEvent);
 	Action.Body->OnRagdollEnded.AddUniqueDynamic(this, &ThisClass::HandleBodyEnded);
 	Action.Body->OnRagdollBodyUnavailable.AddUniqueDynamic(this, &ThisClass::HandleBodyUnavailable);
+	RecoveryApprovalHandle = Action.Body->OnRecoveryApprovalUpdated.AddUObject(this, &ThisClass::HandleRecoveryApprovalUpdated);
 	ImpactHandle = Action.ASC->AddGameplayEventTagContainerDelegate(
 		FGameplayTagContainer(IMGGameplayTags::GameplayEvent_Ragdoll_Impact),
 		FGameplayEventTagMulticastDelegate::FDelegate::CreateUObject(this, &ThisClass::OnImpact));
@@ -180,7 +194,7 @@ void UIMGGameplayAbility_Ragdoll::ActivateAbility(FGameplayAbilitySpecHandle Han
 			// Entry callbacks can cancel this activation before its new session is assigned to Action.
 			if (StartingBody.IsValid() && StartingMovement.IsValid() &&
 				StartingBody->GetRagdollSession() != PreviousSession &&
-				StartingMovement->GetRagdollMovementPhase() != EIMGRagdollPhase::Inactive &&
+				StartingMovement->GetRagdollMovementPhase() != ERagdollPhase::Inactive &&
 				!StartingMovement->GetRagdollMovementState().bExternalTransition)
 			{
 				const UIMGHealthComponent* Health = UIMGHealthComponent::FindHealthComponent(StartingBody->GetOwner());
@@ -218,7 +232,74 @@ void UIMGGameplayAbility_Ragdoll::ActivateAbility(FGameplayAbilitySpecHandle Han
 	{
 		return;
 	}
-	GetWorld()->GetTimerManager().SetTimer(CheckTimer, this, &ThisClass::CheckRagdoll, CheckInterval, true);
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().SetTimer(CheckTimer, this, &ThisClass::CheckRagdoll, CheckInterval, true);
+		if (!ActorInfo->IsNetAuthority())
+		{
+			// Pick up an already-replicated approval on the next tick instead of waiting a full CheckInterval.
+			CompletionTimer = World->GetTimerManager().SetTimerForNextTick(this, &ThisClass::CheckRagdoll);
+		}
+	}
+}
+
+void UIMGGameplayAbility_Ragdoll::TickAwaitingAuthorityEnd(double Now)
+{
+	if (Action.Body->GetRagdollSession() != Action.Session)
+	{
+		AbortAction(TEXT("Authority end changed movement session"));
+	}
+	else if (Action.Body->GetRagdollPhase() == ERagdollPhase::Inactive)
+	{
+		const ERagdollEndReason Reason = Action.Movement->GetRagdollMovementState().EndReason;
+		Action.bCompleted = Reason == ERagdollEndReason::Recovered;
+		Action.bTransferred = Reason == ERagdollEndReason::Transferred;
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, false,
+			!Action.bCompleted && !Action.bTransferred);
+	}
+	else if (Now > Action.AuthorityEndDeadline)
+	{
+		AbortAction(TEXT("Authority end movement state timed out"));
+	}
+}
+
+void UIMGGameplayAbility_Ragdoll::TickEntering(const FRagdollRecoveryRepState& Approval, double Now)
+{
+	if (Approval.Session != 0 && Approval.ActivationKey == Action.ActivationKey.Current &&
+		!Approval.bEnded && Approval.Session == Action.Body->GetRagdollSession())
+	{
+		Action.Session = Approval.Session;
+		Action.ImpactRevision = Approval.ImpactRevision;
+		Action.Stage = Approval.bApproved ? EActionStage::Recovering : EActionStage::Settling;
+		if (Approval.bApproved)
+		{
+			CheckRecovery();
+		}
+	}
+	else if (Now - Action.ActivatedTime > RecoveryStartTimeout)
+	{
+		AbortAction(TEXT("Authority session did not arrive"));
+	}
+}
+
+void UIMGGameplayAbility_Ragdoll::HandleApprovalRetired(const FRagdollRecoveryRepState& Approval)
+{
+	if (!CurrentActorInfo->IsNetAuthority())
+	{
+		if (Action.Body->GetRagdollSession() == Action.Session &&
+			Action.Body->GetRagdollPhase() != ERagdollPhase::Inactive)
+		{
+			if (Approval.Session == Action.Session && Approval.bEnded)
+			{
+				WaitForAuthorityEnd();
+			}
+			return;
+		}
+		Action.bCompleted = Action.Movement->GetRagdollMovementState().EndReason == ERagdollEndReason::Recovered;
+		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, false, !Action.bCompleted);
+		return;
+	}
+	AbortAction(TEXT("Recovery approval retired"));
 }
 
 void UIMGGameplayAbility_Ragdoll::CheckRagdoll()
@@ -234,61 +315,61 @@ void UIMGGameplayAbility_Ragdoll::CheckRagdoll()
 		return;
 	}
 	const double Now = GetWorld()->GetTimeSeconds();
-	const double SampleInterval = Now - Action.PreviousCheckTime;
-	const bool bSampleGap = SampleInterval > static_cast<double>(CheckInterval) * 2.0;
-	if (bSampleGap)
+	if (Action.bAwaitingAuthorityEnd)
+	{
+		TickAwaitingAuthorityEnd(Now);
+		return;
+	}
+	if (Now - Action.PreviousCheckTime > static_cast<double>(CheckInterval) * 2.0)
 	{
 		Action.StableStartTime = -1.0;
+		Action.UnstableGraceTicks = 0;
 	}
 	Action.PreviousCheckTime = Now;
-	const FIMGRagdollRecoveryRepState& Approval = Action.Body->GetRecoveryApproval();
+	const FRagdollRecoveryRepState& Approval = Action.Body->GetRecoveryApproval();
 	if (Action.Stage == EActionStage::Entering)
 	{
-		if (Approval.Session != 0 && Approval.ActivationKey == Action.ActivationKey.Current &&
-			!Approval.bEnded && Approval.Session == Action.Body->GetRagdollSession())
-		{
-			Action.Session = Approval.Session;
-			Action.ImpactRevision = Approval.ImpactRevision;
-			Action.Stage = Approval.bApproved ? EActionStage::Recovering : EActionStage::Settling;
-		}
-		else if (Now - Action.ActivatedTime > RecoveryStartTimeout)
-		{
-			AbortAction(TEXT("Authority session did not arrive"));
-		}
+		TickEntering(Approval, Now);
 		return;
 	}
 	if (Approval.Session != Action.Session || Approval.bEnded)
 	{
-		if (!CurrentActorInfo->IsNetAuthority())
-		{
-			if (Action.Body->GetRagdollSession() == Action.Session &&
-				Action.Body->GetRagdollPhase() != EIMGRagdollPhase::Inactive)
-			{
-				return;
-			}
-			Action.bCompleted = Action.Movement->GetRagdollMovementState().EndReason == EIMGRagdollEndReason::Recovered;
-			EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, false, !Action.bCompleted);
-		}
-		else
-		{
-			AbortAction(TEXT("Recovery approval retired"));
-		}
+		HandleApprovalRetired(Approval);
 		return;
 	}
 	if (Approval.ImpactRevision != Action.ImpactRevision)
 	{
 		Action.ImpactRevision = Approval.ImpactRevision;
+		Action.LastActivityTime = Now;
 		Action.StableStartTime = -1.0;
+		Action.UnstableGraceTicks = 0;
 		Action.NextSelectionTime = 0.0;
+		if (Action.bPredictedRecovery && !Approval.bApproved)
+		{
+			RollbackPredictedRecovery(TEXT("Impact superseded predicted recovery"));
+		}
+	}
+	if (Action.bPredictedRecovery)
+	{
+		ReconcilePredictedRecovery(Approval, Now);
+		if (!IsActionCurrent(Action.Session) || Action.bPredictedRecovery)
+		{
+			return;
+		}
 	}
 	if (Approval.bApproved)
 	{
 		Action.Stage = EActionStage::Recovering;
 		CheckRecovery();
 	}
-	else if (Now - Action.ActivatedTime > MaxRagdollTime)
+	else if (const double TimeoutAllowance = CurrentActorInfo->IsNetAuthority() ? 0.0 : static_cast<double>(RecoveryStartTimeout);
+		Now - Action.LastActivityTime > static_cast<double>(MaxRagdollTime) + TimeoutAllowance
+		|| Now - Action.ActivatedTime > static_cast<double>(MaxRagdollTime) * IMGRagdollAbility::MaxTotalRagdollTimeMultiplier + TimeoutAllowance)
 	{
-		AbortAction(TEXT("Ragdoll maximum wait exceeded"));
+		if (!CurrentActorInfo->IsNetAuthority() || !TryEmergencyFallbackRecovery())
+		{
+			AbortAction(TEXT("Ragdoll maximum wait exceeded"));
+		}
 	}
 	else if (CurrentActorInfo->IsLocallyControlled() ||
 		(CurrentActorInfo->IsNetAuthority() && Cast<ACharacter>(Action.Avatar.Get()) &&
@@ -306,24 +387,50 @@ void UIMGGameplayAbility_Ragdoll::OnImpact(FGameplayTag Tag, const FGameplayEven
 		return;
 	}
 	Action.StableStartTime = -1.0;
+	Action.UnstableGraceTicks = 0;
+	if (const UWorld* World = GetWorld())
+	{
+		Action.LastActivityTime = World->GetTimeSeconds();
+	}
 	Action.Body->DelayRecoverySession(
 		Action.Session, Action.Body->GetRagdollServerTime() + MinimumRagdollTime);
 	Action.ImpactRevision = Action.Body->GetRecoveryApproval().ImpactRevision;
 }
 
-void UIMGGameplayAbility_Ragdoll::HandleBodyEnded(int32 Session, EIMGRagdollEndReason Reason)
+void UIMGGameplayAbility_Ragdoll::HandleBodySessionEvent(int32 Session)
+{
+	if (!bProcessingAction && IsActionCurrent() && (!Action.Session || Session == Action.Session))
+	{
+		CheckRagdoll();
+	}
+}
+
+void UIMGGameplayAbility_Ragdoll::HandleRecoveryApprovalUpdated()
+{
+	if (!bProcessingAction && IsActionCurrent())
+	{
+		CheckRagdoll();
+	}
+}
+
+void UIMGGameplayAbility_Ragdoll::HandleBodyEnded(int32 Session, ERagdollEndReason Reason)
 {
 	if (!Action.Session || Session != Action.Session || bIsAbilityEnding)
 	{
 		return;
 	}
-	Action.bTransferred = Reason == EIMGRagdollEndReason::Transferred;
+	Action.bTransferred = Reason == ERagdollEndReason::Transferred;
 	if (Action.bTransferred)
 	{
 		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, false);
 	}
-	else if (Reason == EIMGRagdollEndReason::Recovered && CurrentActorInfo && !CurrentActorInfo->IsNetAuthority())
+	else if (Reason == ERagdollEndReason::Recovered && CurrentActorInfo && !CurrentActorInfo->IsNetAuthority())
 	{
+		if (Action.bPredictedRecovery && Action.Body.IsValid())
+		{
+			Action.Body->DiscardRecoveryPrediction();
+			Action.bPredictedRecovery = false;
+		}
 		Action.bCompleted = true;
 		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, false, false);
 	}
@@ -333,9 +440,9 @@ void UIMGGameplayAbility_Ragdoll::HandleBodyEnded(int32 Session, EIMGRagdollEndR
 	}
 }
 
-void UIMGGameplayAbility_Ragdoll::HandleBodyUnavailable(int32 Session, EIMGRagdollBodyIssue Issue)
+void UIMGGameplayAbility_Ragdoll::HandleBodyUnavailable(int32 Session, ERagdollBodyIssue Issue)
 {
-	if (bIsAbilityEnding || IsWaitingRagdollBodyIssue(Issue) || Issue == EIMGRagdollBodyIssue::None)
+	if (bIsAbilityEnding || IsWaitingRagdollBodyIssue(Issue) || Issue == ERagdollBodyIssue::None)
 	{
 		return;
 	}
@@ -352,12 +459,55 @@ void UIMGGameplayAbility_Ragdoll::HandleBodyUnavailable(int32 Session, EIMGRagdo
 
 void UIMGGameplayAbility_Ragdoll::AbortAction(const TCHAR* Reason)
 {
-	UE_LOG(LogIMGAbilitySystem, Verbose, TEXT("[RagdollGA] Abort Avatar=%s Session=%u Reason=%s"),
-		*GetNameSafe(Action.Avatar.Get()), Action.Session, Reason);
+	UE_LOG(LogIMGAbilitySystem, Verbose, TEXT("[RagdollGA] Abort Avatar=%s Role=%d Session=%u Wait=%s Reason=%s"),
+		*GetPathNameSafe(Action.Avatar.Get()), Action.Avatar.IsValid() ? static_cast<int32>(Action.Avatar->GetLocalRole()) : -1,
+		Action.Session, *Action.RecoveryWaitReason.ToString(), Reason);
 	if (IsActive() && !bIsAbilityEnding)
 	{
 		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo,
 			CurrentActorInfo && CurrentActorInfo->IsNetAuthority(), true);
+	}
+}
+
+void UIMGGameplayAbility_Ragdoll::ClearMontageTaskBindings(bool bEndTask)
+{
+	if (IsValid(MontageTask))
+	{
+		MontageTask->OnBlendOut.RemoveAll(this);
+		MontageTask->OnCompleted.RemoveAll(this);
+		MontageTask->OnInterrupted.RemoveAll(this);
+		MontageTask->OnCancelled.RemoveAll(this);
+		if (bEndTask)
+		{
+			MontageTask->EndTask();
+		}
+	}
+	MontageTask = nullptr;
+}
+
+void UIMGGameplayAbility_Ragdoll::StopActiveRecoveryMontage(bool bImmediate)
+{
+	const TWeakObjectPtr<UAnimMontage> ActiveMontage = Action.ActiveRecoveryMontage;
+	Action.ActiveRecoveryMontage.Reset();
+	Action.bMontageFinished = false;
+	Action.CompletionFrame = MAX_uint64;
+	ClearMontageTaskBindings(/*bEndTask=*/!bIsAbilityEnding);
+	if (!ActiveMontage.IsValid())
+	{
+		return;
+	}
+	const float BlendOutOverride = bImmediate ? 0.f : -1.f;
+	if (Action.ASC.IsValid() && Action.ASC->GetCurrentMontage() == ActiveMontage.Get())
+	{
+		Action.ASC->CurrentMontageStop(BlendOutOverride);
+	}
+	else if (const ACharacter* OwnerCharacter = Cast<ACharacter>(Action.Avatar.Get()))
+	{
+		if (UAnimInstance* Anim = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr;
+			Anim && Anim->Montage_IsPlaying(ActiveMontage.Get()))
+		{
+			Anim->Montage_Stop(bImmediate ? 0.f : ActiveMontage->BlendOut.GetBlendTime(), ActiveMontage.Get());
+		}
 	}
 }
 
@@ -366,12 +516,17 @@ void UIMGGameplayAbility_Ragdoll::RemoveActionBindings()
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(CheckTimer);
+		World->GetTimerManager().ClearTimer(CompletionTimer);
 	}
 	if (UIMGRagdollComponent* Body = Action.Body.Get())
 	{
+		Body->OnRagdollStarted.RemoveDynamic(this, &ThisClass::HandleBodySessionEvent);
+		Body->OnRecoveryStarted.RemoveDynamic(this, &ThisClass::HandleBodySessionEvent);
 		Body->OnRagdollEnded.RemoveDynamic(this, &ThisClass::HandleBodyEnded);
 		Body->OnRagdollBodyUnavailable.RemoveDynamic(this, &ThisClass::HandleBodyUnavailable);
+		Body->OnRecoveryApprovalUpdated.Remove(RecoveryApprovalHandle);
 	}
+	RecoveryApprovalHandle.Reset();
 	if (UIMGAbilitySystemComponent* ASC = Action.ASC.Get())
 	{
 		ASC->RemoveGameplayEventTagContainerDelegate(
@@ -383,13 +538,19 @@ void UIMGGameplayAbility_Ragdoll::RemoveActionBindings()
 	ImpactHandle.Reset();
 	TargetDataHandle.Reset();
 	TargetCancelledHandle.Reset();
-	if (IsValid(MontageTask))
+	ClearMontageTaskBindings(/*bEndTask=*/false);
+}
+
+void UIMGGameplayAbility_Ragdoll::WaitForAuthorityEnd()
+{
+	const UWorld* World = GetWorld();
+	if (Action.bAwaitingAuthorityEnd || !World)
 	{
-		MontageTask->OnCompleted.RemoveAll(this);
-		MontageTask->OnInterrupted.RemoveAll(this);
-		MontageTask->OnCancelled.RemoveAll(this);
+		return;
 	}
-	MontageTask = nullptr;
+	Action.bAwaitingAuthorityEnd = true;
+	Action.AuthorityEndDeadline = World->GetTimeSeconds() + RecoveryStartTimeout;
+	SetRecoveryWaitReason(TEXT("AuthorityEndMovement"));
 }
 
 void UIMGGameplayAbility_Ragdoll::EndAbility(FGameplayAbilitySpecHandle Handle,
@@ -411,6 +572,15 @@ void UIMGGameplayAbility_Ragdoll::EndAbility(FGameplayAbilitySpecHandle Handle,
 			this, &ThisClass::EndAbility, Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled));
 		return;
 	}
+	if (!bWasCancelled && ActorInfo && !ActorInfo->IsNetAuthority() && RemoteInstanceEnded
+		&& !Action.bCompleted && !Action.bTransferred && Action.Session != 0 && GetWorld()
+		&& IsActionCurrent(Action.Session)
+		&& Action.Body->GetRagdollPhase() != ERagdollPhase::Inactive)
+	{
+		// GAS end RPC and CMC properties have independent delivery order. Retire using the authoritative end reason.
+		WaitForAuthorityEnd();
+		return;
+	}
 	TGuardValue<bool> Processing(bProcessingAction, true);
 	{
 		TGuardValue<bool> Ending(bIsAbilityEnding, true);
@@ -418,20 +588,36 @@ void UIMGGameplayAbility_Ragdoll::EndAbility(FGameplayAbilitySpecHandle Handle,
 		{
 			bWasCancelled |= !Action.bCompleted && !Action.bTransferred;
 		}
-		UE_LOG(LogIMGAbilitySystem, Verbose, TEXT("[RagdollGA] End Avatar=%s Session=%u Completed=%d Cancelled=%d Transferred=%d"),
-			*GetNameSafe(Action.Avatar.Get()), Action.Session, Action.bCompleted, bWasCancelled, Action.bTransferred);
+		UE_LOG(LogIMGAbilitySystem, Verbose, TEXT("[RagdollGA] End Avatar=%s Role=%d Session=%u Completed=%d Cancelled=%d Transferred=%d RemoteEnd=%d"),
+			*GetPathNameSafe(Action.Avatar.Get()), Action.Avatar.IsValid() ? static_cast<int32>(Action.Avatar->GetLocalRole()) : -1,
+			Action.Session, Action.bCompleted, bWasCancelled, Action.bTransferred, RemoteInstanceEnded);
 		if (bWasCancelled && !RemoteInstanceEnded && ActorInfo && !ActorInfo->IsNetAuthority() &&
-			Action.Stage == EActionStage::Recovering && Action.ASC.IsValid() && Action.Body.IsValid() &&
+			Action.Stage == EActionStage::Recovering && !Action.bPredictedRecovery && Action.ASC.IsValid() && Action.Body.IsValid() &&
 			!Action.Body->GetRecoveryApproval().bEnded)
 		{
 			FScopedPredictionWindow Prediction(Action.ASC.Get(), true);
 			Action.ASC->ServerSetReplicatedTargetDataCancelled(
 				Action.Spec, Action.ActivationKey, Action.ASC->ScopedPredictionKey);
 		}
+		const bool bWasPredictedRecovery = Action.bPredictedRecovery;
+		Action.bPredictedRecovery = false;
 		Action.Stage = EActionStage::Ending;
+		const bool bStopMontage = bWasCancelled || !Action.bCompleted;
 		RemoveActionBindings();
+		if (bStopMontage)
+		{
+			StopActiveRecoveryMontage(/*bImmediate=*/false);
+		}
+		else
+		{
+			Action.ActiveRecoveryMontage.Reset();
+		}
 		const bool bAuthority = Action.Avatar.IsValid() && Action.Avatar->HasAuthority();
 		UIMGRagdollComponent* Body = Action.Body.Get();
+		if (!bAuthority && bWasPredictedRecovery && Body)
+		{
+			Body->DiscardRecoveryPrediction();
+		}
 		if (bAuthority && Body && Action.Session != 0)
 		{
 			Body->EndRecoverySession(Action.Session);
@@ -453,11 +639,11 @@ void UIMGGameplayAbility_Ragdoll::EndAbility(FGameplayAbilitySpecHandle Handle,
 			}
 			if (Body && Body->GetRagdollSession() == Action.Session)
 			{
-				if (Body->GetRagdollPhase() == EIMGRagdollPhase::Recovering)
+				if (Body->GetRagdollPhase() == ERagdollPhase::Recovering)
 				{
 					Body->CompleteRecovery(Action.Session, bWasCancelled || !Action.bCompleted);
 				}
-				else if (Body->GetRagdollPhase() == EIMGRagdollPhase::Simulating)
+				else if (Body->GetRagdollPhase() == ERagdollPhase::Simulating)
 				{
 					Body->AbortRagdoll(Action.Session, true);
 				}
@@ -465,7 +651,7 @@ void UIMGGameplayAbility_Ragdoll::EndAbility(FGameplayAbilitySpecHandle Handle,
 			else if (UIMGCharacterMovementComponent* Movement = Action.Movement.Get();
 				Movement && Movement->GetRagdollMovementSession() == Action.Session)
 			{
-				Movement->StopRagdollMovement(EIMGRagdollEndReason::Unavailable, Action.Session);
+				Movement->StopRagdollMovement(ERagdollEndReason::Unavailable, Action.Session);
 			}
 		}
 		Action.Reset();

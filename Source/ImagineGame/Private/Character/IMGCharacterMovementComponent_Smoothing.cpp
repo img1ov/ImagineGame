@@ -15,20 +15,29 @@ namespace IMGMovementSmoothing
 
 	constexpr double AutonomousMeshSmoothingSmallDistance = 40.0;
 	constexpr double AutonomousMeshSmoothingMaxDistance = 200.0;
-	constexpr double AutonomousMeshSmoothingTimeConstant = 0.05;
-	constexpr double AutonomousMeshSmoothingMaxTimeConstant = 0.1;
+	constexpr double AutonomousMeshSmoothingTimeConstant = 0.08;
+	constexpr double AutonomousMeshSmoothingMaxTimeConstant = 0.14;
+	constexpr double RootMotionMeshSmoothingSmallDistance = 20.0;
+	constexpr double RootMotionMeshSmoothingMaxDistance = 80.0;
+	constexpr double RootMotionMeshSmoothingTimeConstant = 0.06;
+	constexpr double RootMotionMeshSmoothingMaxTimeConstant = 0.10;
 	constexpr double AutonomousMeshSmoothingTolerance = 0.1;
 	static_assert(AutonomousMeshSmoothingMaxDistance > AutonomousMeshSmoothingSmallDistance
 		&& AutonomousMeshSmoothingSmallDistance >= 0.0);
 	static_assert(AutonomousMeshSmoothingTimeConstant > 0.0
 		&& AutonomousMeshSmoothingMaxTimeConstant >= AutonomousMeshSmoothingTimeConstant);
+	static_assert(RootMotionMeshSmoothingMaxDistance > RootMotionMeshSmoothingSmallDistance
+		&& RootMotionMeshSmoothingSmallDistance >= 0.0);
+	static_assert(RootMotionMeshSmoothingTimeConstant > 0.0
+		&& RootMotionMeshSmoothingMaxTimeConstant >= RootMotionMeshSmoothingTimeConstant);
 }
 
-void FIMGAutonomousMeshSmoothingState::ResetTracking()
+void FAutonomousMeshSmoothingState::ResetTracking()
 {
 	Mesh.Reset();
 	PreCorrectionLocation.Reset();
 	WorldOffset = FVector::ZeroVector;
+	bRootMotionCorrection = false;
 }
 
 void UIMGCharacterMovementComponent::SmoothClientPosition(float DeltaSeconds)
@@ -64,7 +73,7 @@ void UIMGCharacterMovementComponent::ResetRagdollMeshSmoothing(int32 ExpectedSes
 	USkeletalMeshComponent* Mesh = HasValidData() ? CharacterOwner->GetMesh() : nullptr;
 	if (!Mesh || Mesh->GetAttachParent() != UpdatedComponent || Mesh->IsSimulatingPhysics()
 		|| ExpectedSession == 0 || ExpectedSession != ActiveRagdollState.Session
-		|| ActiveRagdollState.Phase == EIMGRagdollPhase::Simulating || CharacterOwner->bClientUpdating)
+		|| ActiveRagdollState.Phase == ERagdollPhase::Simulating || CharacterOwner->bClientUpdating)
 	{
 		return;
 	}
@@ -99,13 +108,22 @@ void UIMGCharacterMovementComponent::OnClientCorrectionReceived(
 {
 	const FCharacterMoveResponseDataContainer& Response = GetMoveResponseDataContainer();
 	USkeletalMeshComponent* Mesh = GetAutonomousSmoothingMesh();
-	if (Mesh && !Response.bRootMotionMontageCorrection && !Response.bRootMotionSourceCorrection)
+	TEnumAsByte<EMovementMode> ServerMode(MOVE_None), ServerGroundMode(MOVE_None);
+	uint8 ServerCustomMode = 0;
+	UnpackNetworkMovementMode(ServerMovementMode, ServerMode, ServerCustomMode, ServerGroundMode);
+	const bool bCompatibleRootMotionMode = ServerMode == MovementMode
+		&& (ServerMode == MOVE_Flying || ServerMode == MOVE_Walking || ServerMode == MOVE_NavWalking || ServerMode == MOVE_Falling);
+	const bool bAllowCorrectionSmoothing = Mesh
+		&& !Response.bRootMotionSourceCorrection
+		&& (!Response.bRootMotionMontageCorrection || bCompatibleRootMotionMode);
+	if (bAllowCorrectionSmoothing)
 	{
 		if (AutonomousMeshSmoothing.Mesh.Get() != Mesh)
 		{
 			ResetAutonomousMeshSmoothing();
 			AutonomousMeshSmoothing.Mesh = Mesh;
 		}
+		AutonomousMeshSmoothing.bRootMotionCorrection |= Response.bRootMotionMontageCorrection || IsFlying();
 		// Several corrections can arrive before a single replay. Keep the original displayed position.
 		if (!AutonomousMeshSmoothing.PreCorrectionLocation.IsSet())
 		{
@@ -117,9 +135,9 @@ void UIMGCharacterMovementComponent::OnClientCorrectionReceived(
 		if (GetMovementNetDiagnosticsLevel() >= 1)
 		{
 			UE_LOG(LogIMGMovementNet, Log,
-				TEXT("[AutonomousMeshCorrectionSkipped] Actor=%s Mode=%u EligibleMesh=%d MontageCorrection=%d SourceCorrection=%d"),
-				*GetPathNameSafe(CharacterOwner.Get()), static_cast<uint8>(MovementMode), Mesh != nullptr,
-				Response.bRootMotionMontageCorrection, Response.bRootMotionSourceCorrection);
+				TEXT("[AutonomousMeshCorrectionSkipped] Actor=%s Mode=%u ServerMode=%u EligibleMesh=%d MontageCorrection=%d SourceCorrection=%d"),
+				*GetPathNameSafe(CharacterOwner.Get()), static_cast<uint8>(MovementMode), static_cast<uint8>(ServerMode),
+				Mesh != nullptr, Response.bRootMotionMontageCorrection, Response.bRootMotionSourceCorrection);
 		}
 		ResetAutonomousMeshSmoothing();
 	}
@@ -140,8 +158,8 @@ USkeletalMeshComponent* UIMGCharacterMovementComponent::GetAutonomousSmoothingMe
 		|| CharacterOwner->IsActorBeingDestroyed()
 		|| CharacterOwner->GetLocalRole() != ROLE_AutonomousProxy
 		|| !CharacterOwner->IsLocallyControlled()
-		|| (!IsMovingOnGround() && !IsFalling())
-		|| ActiveRagdollState.Phase != EIMGRagdollPhase::Inactive
+		|| (!IsMovingOnGround() && !IsFalling() && !IsFlying())
+		|| ActiveRagdollState.Phase != ERagdollPhase::Inactive
 		|| (ActiveRagdollState.bHasRecovery && RagdollRuntime.RecoveryAppliedSession != ActiveRagdollState.Session)
 		|| UpdatedComponent != CharacterOwner->GetCapsuleComponent()
 		|| UpdatedComponent->IsSimulatingPhysics()
@@ -181,26 +199,31 @@ void UIMGCharacterMovementComponent::FinishAutonomousMeshCorrection()
 	const FVector PostReplayDelta = UpdatedComponent->GetComponentLocation() - AutonomousMeshSmoothing.PreCorrectionLocation.GetValue();
 	AutonomousMeshSmoothing.PreCorrectionLocation.Reset();
 
+	const bool bRootMotionSmoothing = AutonomousMeshSmoothing.bRootMotionCorrection || IsFlying();
+	const double MaxDistance = bRootMotionSmoothing
+		? IMGMovementSmoothing::RootMotionMeshSmoothingMaxDistance
+		: IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance;
 	const bool bSmoothCorrection = !PostReplayDelta.ContainsNaN()
-		&& PostReplayDelta.SizeSquared() <= FMath::Square(IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance);
+		&& PostReplayDelta.SizeSquared() <= FMath::Square(MaxDistance);
 	if (bSmoothCorrection)
 	{
 		AutonomousMeshSmoothing.WorldOffset = (AutonomousMeshSmoothing.WorldOffset - PostReplayDelta)
-			.GetClampedToMaxSize(IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance);
+			.GetClampedToMaxSize(MaxDistance);
 	}
 	else
 	{
 		AutonomousMeshSmoothing.WorldOffset = FVector::ZeroVector;
+		AutonomousMeshSmoothing.bRootMotionCorrection = false;
 	}
 
 	if (GetMovementNetDiagnosticsLevel() >= 1)
 	{
 		UE_LOG(LogIMGMovementNet, Log,
-			TEXT("[AutonomousMeshCorrection] Actor=%s PostReplayDelta=%s MeshOffset=%s WithinLimit=%d Limit=%.0f"),
+			TEXT("[AutonomousMeshCorrection] Actor=%s PostReplayDelta=%s MeshOffset=%s WithinLimit=%d Limit=%.0f RootMotion=%d"),
 			*GetPathNameSafe(CharacterOwner.Get()),
 			*PostReplayDelta.ToCompactString(),
 			*AutonomousMeshSmoothing.WorldOffset.ToCompactString(),
-			bSmoothCorrection, IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance);
+			bSmoothCorrection, MaxDistance, bRootMotionSmoothing);
 	}
 }
 
@@ -217,18 +240,29 @@ void UIMGCharacterMovementComponent::DecayAutonomousMeshOffset(float DeltaTime)
 		&& !AutonomousMeshSmoothing.WorldOffset.IsZero()
 		&& DeltaTime > 0.f)
 	{
+		const bool bRootMotionSmoothing = AutonomousMeshSmoothing.bRootMotionCorrection || IsFlying();
+		const double SmallDistance = bRootMotionSmoothing
+			? IMGMovementSmoothing::RootMotionMeshSmoothingSmallDistance
+			: IMGMovementSmoothing::AutonomousMeshSmoothingSmallDistance;
+		const double MaxDistance = bRootMotionSmoothing
+			? IMGMovementSmoothing::RootMotionMeshSmoothingMaxDistance
+			: IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance;
+		const double MinTimeConstant = bRootMotionSmoothing
+			? IMGMovementSmoothing::RootMotionMeshSmoothingTimeConstant
+			: IMGMovementSmoothing::AutonomousMeshSmoothingTimeConstant;
+		const double MaxTimeConstant = bRootMotionSmoothing
+			? IMGMovementSmoothing::RootMotionMeshSmoothingMaxTimeConstant
+			: IMGMovementSmoothing::AutonomousMeshSmoothingMaxTimeConstant;
 		const double DistanceAlpha = FMath::Clamp(
-			(AutonomousMeshSmoothing.WorldOffset.Size() - IMGMovementSmoothing::AutonomousMeshSmoothingSmallDistance)
-				/ (IMGMovementSmoothing::AutonomousMeshSmoothingMaxDistance - IMGMovementSmoothing::AutonomousMeshSmoothingSmallDistance),
+			(AutonomousMeshSmoothing.WorldOffset.Size() - SmallDistance) / (MaxDistance - SmallDistance),
 			0.0, 1.0);
 		// Preserve the short response for small errors while giving larger corrections time to settle.
-		const double TimeConstant = FMath::Lerp(IMGMovementSmoothing::AutonomousMeshSmoothingTimeConstant,
-			IMGMovementSmoothing::AutonomousMeshSmoothingMaxTimeConstant, DistanceAlpha);
+		const double TimeConstant = FMath::Lerp(MinTimeConstant, MaxTimeConstant, DistanceAlpha);
 		AutonomousMeshSmoothing.WorldOffset *= FMath::Exp(-DeltaTime / TimeConstant);
 	}
 }
 
-void UIMGCharacterMovementComponent::ApplyAutonomousMeshOffset(bool bAfterPhysics)
+void UIMGCharacterMovementComponent::ApplyAutonomousMeshOffset()
 {
 	if (!AutonomousMeshSmoothing.AppliedRelativeOffset.IsZero())
 	{
@@ -240,6 +274,7 @@ void UIMGCharacterMovementComponent::ApplyAutonomousMeshOffset(bool bAfterPhysic
 	{
 		AutonomousMeshSmoothing.Mesh.Reset();
 		AutonomousMeshSmoothing.WorldOffset = FVector::ZeroVector;
+		AutonomousMeshSmoothing.bRootMotionCorrection = false;
 		return;
 	}
 
@@ -247,10 +282,6 @@ void UIMGCharacterMovementComponent::ApplyAutonomousMeshOffset(bool bAfterPhysic
 	if (!Mesh || Mesh != AutonomousMeshSmoothing.Mesh.Get())
 	{
 		ResetAutonomousMeshSmoothing();
-		return;
-	}
-	if (Mesh->IsAnySimulatingPhysics() != bAfterPhysics)
-	{
 		return;
 	}
 
@@ -263,12 +294,6 @@ void UIMGCharacterMovementComponent::ApplyAutonomousMeshOffset(bool bAfterPhysic
 		Mesh->SetRelativeLocation_Direct(AutonomousMeshSmoothing.AppliedRelativeLocation);
 		Mesh->UpdateComponentToWorld(EUpdateTransformFlags::SkipPhysicsUpdate);
 	}
-}
-
-void UIMGCharacterMovementComponent::FinalizeAutonomousMeshSmoothing()
-{
-	// Keep presentation correction out of animation targets and the physics solver.
-	ApplyAutonomousMeshOffset(/*bAfterPhysics=*/true);
 }
 
 void UIMGCharacterMovementComponent::RemoveAutonomousMeshOffset()

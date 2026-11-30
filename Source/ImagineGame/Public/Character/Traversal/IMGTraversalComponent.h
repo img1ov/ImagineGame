@@ -39,6 +39,10 @@ public:
 	bool Detect(FIMGTraversalCandidate& OutCandidate, EIMGTraversalFailure& OutFailure, FVector Direction,
 	    EIMGTraversalRequestSource Source = EIMGTraversalRequestSource::Manual) const;
 
+	/** Remote server revalidation query with bounded search/angle/height tolerances and optional ledge hint. */
+	bool DetectForRemoteRequest(FIMGTraversalCandidate& OutCandidate, EIMGTraversalFailure& OutFailure,
+	    FVector Direction, EIMGTraversalRequestSource Source, const FVector* HintFrontLedge = nullptr) const;
+
 	UFUNCTION(BlueprintPure, Category = "IMG|Traversal")
 	UMotionWarpingComponent* GetMotionWarpingComponent() const;
 
@@ -69,6 +73,8 @@ public:
 	FIMGTraversalUnavailable OnTraversalUnavailable;
 	FIMGTraversalGroundHandoffEvent OnGroundHandoffFailed;
 	FIMGTraversalGroundHandoffEvent OnGroundHandoffSucceeded;
+	FIMGTraversalGroundHandoffEvent OnGroundExitLeftGround;
+	const FString& GetLastGroundHandoffFailure() const { return LastGroundHandoffFailure; }
 	bool DeferMontageCompletion(uint32 ExpectedExecutionId);
 	bool IsMovementExecutionValid() const;
 	void RetirePredictedReplay(FGameplayAbilitySpecHandle AbilitySpec, int16 PredictionKey);
@@ -82,6 +88,7 @@ public:
 	/** Explicit names override anchor lookup; otherwise exactly one resolved anchor binding is required. */
 	const FIMGTraversalWarpTarget* FindWarpTarget(EIMGTraversalAnchor Anchor, FName TargetName = NAME_None) const;
 	uint32 GetTraversalTargetsRevision() const { return TraversalTargetsRevision; }
+	bool IsAuthorityExecutionConfirmed() const { return !bLocallyPredictedTraversal || bAuthorityExecutionConfirmed; }
 	bool IsTraversalAvailable() const
 	{
 		return IsRegistered() && IsActive() && !bReleasingBindings && !bInvalidatingTraversal && !IsBeingDestroyed();
@@ -207,6 +214,7 @@ private:
 
 	// Ground handoff & playback path
 	FIMGTraversalPlaybackPath GroundPlayback;
+	FString LastGroundHandoffFailure;
 	bool bMontageCompletionPending = false;
 	uint32 GroundHandoffExecutionId = 0;
 
@@ -224,6 +232,7 @@ private:
 	uint32 TraversalTargetsRevision = 0;
 	uint16 AppliedAuthoritySequence = 0;
 	bool bLocallyPredictedTraversal = false;
+	bool bAuthorityExecutionConfirmed = false;
 	bool bAuthorityTargetsApplied = false;
 	bool bReleasingBindings = false;
 	bool bInvalidatingTraversal = false;

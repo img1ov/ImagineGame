@@ -1,5 +1,8 @@
 #include "Character/Ragdoll/IMGRagdollTypes.h"
 #include "Animation/AnimMontage.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/GameStateBase.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMGRagdollTypes)
 
@@ -11,9 +14,32 @@ namespace IMGRagdollTypes
 	constexpr int32 MaxSearchRings = 4;
 	constexpr int32 MinSearchSamples = 4;
 	constexpr int32 MaxSearchSamples = 16;
+	constexpr float MinNetworkReferenceMaxAge = 0.5f;
+	constexpr float NetworkReferenceAgeMultiplier = 2.f;
 }
 
-bool FIMGRagdollSettings::IsValid() const
+double IMGRagdoll::GetServerTime(const AActor* Actor)
+{
+	const UWorld* World = Actor ? Actor->GetWorld() : nullptr;
+	if (!World)
+	{
+		return -1.0;
+	}
+	if (Actor->HasAuthority())
+	{
+		return World->GetTimeSeconds();
+	}
+	const AGameStateBase* GameState = World->GetGameState();
+	return GameState ? GameState->GetServerWorldTimeSeconds() : -1.0;
+}
+
+float FRagdollSettings::GetNetworkReferenceMaxAge() const
+{
+	return FMath::Max(MaxTargetAge * IMGRagdollTypes::NetworkReferenceAgeMultiplier,
+		IMGRagdollTypes::MinNetworkReferenceMaxAge);
+}
+
+bool FRagdollSettings::IsValid() const
 {
 	const float PositiveValues[] =
 	{
@@ -43,13 +69,13 @@ bool FIMGRagdollSettings::IsValid() const
 		&& RecoverySearchSamples <= IMGRagdollTypes::MaxSearchSamples;
 }
 
-float FIMGRagdollSettings::GetEffectiveFloorClearance(float MaxFloorDist) const
+float FRagdollSettings::GetEffectiveFloorClearance(float MaxFloorDist) const
 {
 	const float UpperBound = FMath::Max(IMGRagdollTypes::MinFloorClearance, MaxFloorDist - IMGRagdollTypes::FloorClearanceMargin);
 	return FMath::Clamp(FloorClearance, IMGRagdollTypes::MinFloorClearance, UpperBound);
 }
 
-bool FIMGRagdollSettings::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
+bool FRagdollSettings::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
 	Ar << FloorClearance << MaxFollowSpeed << MaxTargetDistance;
 	Ar << RecoveryTraceDistance << MaxRecoverySpeed;
@@ -72,7 +98,7 @@ bool FIMGRagdollSettings::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOu
 	return bOutSuccess;
 }
 
-bool FIMGRagdollTransitionRequest::IsValid() const
+bool FRagdollTransitionRequest::IsValid() const
 {
 	return !Transform.ContainsNaN()
 		&& Transform.GetRotation().IsNormalized()
@@ -84,21 +110,21 @@ bool FIMGRagdollTransitionRequest::IsValid() const
 		&& !BodyLocalOffset.ContainsNaN();
 }
 
-bool FIMGRagdollMovementInput::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
+bool FRagdollMovementInput::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
 	Ar << Session;
 	bOutSuccess = true;
 	if (Session != 0)
 	{
 		uint8 StatusByte = static_cast<uint8>(Status);
-		static_assert(static_cast<uint8>(EIMGRagdollTargetStatus::Expired) < (1u << 2));
+		static_assert(static_cast<uint8>(ERagdollTargetStatus::Expired) < (1u << 2));
 		Ar.SerializeBits(&StatusByte, 2);
 		if (Ar.IsLoading())
 		{
-			Status = static_cast<EIMGRagdollTargetStatus>(StatusByte);
+			Status = static_cast<ERagdollTargetStatus>(StatusByte);
 		}
 
-		if (Status == EIMGRagdollTargetStatus::Ready)
+		if (Status == ERagdollTargetStatus::Ready)
 		{
 			bool bVectorSuccess = true;
 			PelvisLocation.NetSerialize(Ar, Map, bVectorSuccess);
@@ -110,24 +136,24 @@ bool FIMGRagdollMovementInput::NetSerialize(FArchive& Ar, UPackageMap* Map, bool
 			Ar.SerializeBits(&bFaceUp, 1);
 		}
 
-		bOutSuccess &= StatusByte <= static_cast<uint8>(EIMGRagdollTargetStatus::Expired)
-			&& (Status != EIMGRagdollTargetStatus::Ready || IsValid());
+		bOutSuccess &= StatusByte <= static_cast<uint8>(ERagdollTargetStatus::Expired)
+			&& (Status != ERagdollTargetStatus::Ready || IsValid());
 	}
 	else if (Ar.IsLoading())
 	{
-		*this = FIMGRagdollMovementInput();
+		*this = FRagdollMovementInput();
 	}
 
 	bOutSuccess &= !Ar.IsError();
 	return bOutSuccess;
 }
 
-bool FIMGRagdollBodyReference::IsValid() const
+bool FRagdollBodyReference::IsValid() const
 {
 	return Session != 0
 		&& MovementRevision != 0
 		&& Sequence != 0
-		&& Issue == EIMGRagdollIssue::None
+		&& Issue == ERagdollIssue::None
 		&& FMath::IsFinite(ServerTime)
 		&& ServerTime >= 0.0
 		&& FMath::IsFinite(ClientTimeStamp)
@@ -137,14 +163,14 @@ bool FIMGRagdollBodyReference::IsValid() const
 		&& !Velocity.ContainsNaN();
 }
 
-bool FIMGRagdollBodyReference::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
+bool FRagdollBodyReference::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
 	Ar.SerializeIntPacked(Sequence);
 	if (Sequence == 0)
 	{
 		if (Ar.IsLoading())
 		{
-			*this = FIMGRagdollBodyReference();
+			*this = FRagdollBodyReference();
 		}
 		bOutSuccess = !Ar.IsError();
 		return bOutSuccess;
@@ -154,11 +180,11 @@ bool FIMGRagdollBodyReference::NetSerialize(FArchive& Ar, UPackageMap* Map, bool
 	Ar << ServerTime << ClientTimeStamp;
 
 	uint8 IssueByte = static_cast<uint8>(Issue);
-	static_assert(static_cast<uint8>(EIMGRagdollIssue::ExitBlocked) < (1u << 5));
+	static_assert(static_cast<uint8>(ERagdollIssue::ExitBlocked) < (1u << 5));
 	Ar.SerializeBits(&IssueByte, 5);
 	if (Ar.IsLoading())
 	{
-		Issue = static_cast<EIMGRagdollIssue>(IssueByte);
+		Issue = static_cast<ERagdollIssue>(IssueByte);
 		PelvisLocation = FVector::ZeroVector;
 		CapsuleLocation = FVector::ZeroVector;
 		Velocity = FVector::ZeroVector;
@@ -167,7 +193,7 @@ bool FIMGRagdollBodyReference::NetSerialize(FArchive& Ar, UPackageMap* Map, bool
 	}
 
 	bOutSuccess = true;
-	if (Issue == EIMGRagdollIssue::None)
+	if (Issue == ERagdollIssue::None)
 	{
 		// Transmit CapsuleLocation + compact PelvisOffset to save bandwidth and prevent independent rounding drift.
 		bool bVectorSuccess = true;
@@ -204,35 +230,35 @@ bool FIMGRagdollBodyReference::NetSerialize(FArchive& Ar, UPackageMap* Map, bool
 		&& FMath::IsFinite(ServerTime)
 		&& ServerTime >= 0.0
 		&& FMath::IsFinite(ClientTimeStamp)
-		&& IssueByte <= static_cast<uint8>(EIMGRagdollIssue::ExitBlocked)
+		&& IssueByte <= static_cast<uint8>(ERagdollIssue::ExitBlocked)
 		&& !Ar.IsError();
 	return bOutSuccess;
 }
 
-bool FIMGRagdollRepState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
+bool FRagdollRepState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
 	Ar << Revision;
 	Ar << Session;
 
 	uint8 PhaseByte = static_cast<uint8>(Phase);
 	uint8 ReasonByte = static_cast<uint8>(EndReason);
-	static_assert(static_cast<uint8>(EIMGRagdollPhase::Recovering) < (1u << 2));
-	static_assert(static_cast<uint8>(EIMGRagdollEndReason::Transferred) < (1u << 3));
+	static_assert(static_cast<uint8>(ERagdollPhase::Recovering) < (1u << 2));
+	static_assert(static_cast<uint8>(ERagdollEndReason::Transferred) < (1u << 3));
 	Ar.SerializeBits(&PhaseByte, 2);
 	Ar.SerializeBits(&ReasonByte, 3);
 	Ar.SerializeBits(&bHasRecovery, 1);
 
 	if (Ar.IsLoading())
 	{
-		Phase = static_cast<EIMGRagdollPhase>(PhaseByte);
-		EndReason = static_cast<EIMGRagdollEndReason>(ReasonByte);
+		Phase = static_cast<ERagdollPhase>(PhaseByte);
+		EndReason = static_cast<ERagdollEndReason>(ReasonByte);
 	}
 
-	bOutSuccess = PhaseByte <= static_cast<uint8>(EIMGRagdollPhase::Recovering)
-		&& ReasonByte <= static_cast<uint8>(EIMGRagdollEndReason::Transferred);
+	bOutSuccess = PhaseByte <= static_cast<uint8>(ERagdollPhase::Recovering)
+		&& ReasonByte <= static_cast<uint8>(ERagdollEndReason::Transferred);
 
 	// Avoid sending ~48 bytes of movement settings on every post-ragdoll normal movement response.
-	if (Phase != EIMGRagdollPhase::Inactive)
+	if (Phase != ERagdollPhase::Inactive)
 	{
 		bool bSettingsSuccess = true;
 		Settings.NetSerialize(Ar, Map, bSettingsSuccess);
@@ -240,10 +266,10 @@ bool FIMGRagdollRepState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOu
 	}
 	else if (Ar.IsLoading())
 	{
-		Settings = FIMGRagdollSettings();
+		Settings = FRagdollSettings();
 	}
 
-	if (Phase != EIMGRagdollPhase::Inactive || bHasRecovery)
+	if (Phase != ERagdollPhase::Inactive || bHasRecovery)
 	{
 		bool bVectorSuccess = true;
 		AnchorLocation.NetSerialize(Ar, Map, bVectorSuccess);
@@ -291,8 +317,8 @@ bool FIMGRagdollRepState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOu
 				&& !TransitionVelocity.ContainsNaN()
 				&& ModeByte > MOVE_None
 				&& ModeByte < MOVE_MAX
-				&& Phase == EIMGRagdollPhase::Inactive
-				&& EndReason == EIMGRagdollEndReason::Transferred;
+				&& Phase == ERagdollPhase::Inactive
+				&& EndReason == ERagdollEndReason::Transferred;
 		}
 	}
 	else if (Ar.IsLoading())
@@ -307,19 +333,19 @@ bool FIMGRagdollRepState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOu
 		TransitionVelocity = FVector::ZeroVector;
 	}
 
-	bOutSuccess &= EndReason != EIMGRagdollEndReason::Transferred || (bHasRecovery && bExternalTransition);
+	bOutSuccess &= EndReason != ERagdollEndReason::Transferred || (bHasRecovery && bExternalTransition);
 	bOutSuccess &= !Ar.IsError();
 	return bOutSuccess;
 }
 
-bool FIMGRagdollRecoverySelection::GetPlaybackPosition(
+bool FRagdollRecoverySelection::GetPlaybackPosition(
 	double ElapsedSeconds, float& OutPosition, float& OutRemainingSeconds) const
 {
 	OutPosition = -1.f;
 	OutRemainingSeconds = 0.f;
 	if (!IsValid(Montage) || !Montage->bEnableAutoBlendOut || !FMath::IsFinite(StartTime) ||
 		!FMath::IsFinite(PlayRate) || PlayRate <= 0.f || !FMath::IsFinite(Montage->RateScale) ||
-		Montage->RateScale <= 0.f || !FMath::IsFinite(ElapsedSeconds) || ElapsedSeconds < 0.0 ||
+		Montage->RateScale <= 0.f || BodyLocalOffset.ContainsNaN() || !FMath::IsFinite(ElapsedSeconds) || ElapsedSeconds < 0.0 ||
 		StartTime < 0.f || StartTime >= Montage->GetPlayLength() || Montage->SlotAnimTracks.IsEmpty())
 	{
 		return false;
@@ -378,19 +404,4 @@ bool FIMGRagdollRecoverySelection::GetPlaybackPosition(
 	}
 	OutRemainingSeconds = static_cast<float>(RemainingPath / EffectiveRate);
 	return OutPosition >= 0.f && FMath::IsFinite(OutRemainingSeconds) && OutRemainingSeconds > 0.f;
-}
-
-bool FIMGRagdollRecoveryAnimation::Allows(
-	const FIMGRagdollRecoverySelection& Selection, bool bInFaceUp) const
-{
-	float Position = -1.f;
-	float Duration = 0.f;
-	return Montage && Montage == Selection.Montage && bFaceUp == bInFaceUp &&
-		FMath::IsFinite(MinStartTime) && FMath::IsFinite(MaxStartTime) &&
-		MinStartTime >= 0.f && MaxStartTime >= MinStartTime &&
-		FMath::IsFinite(MinPlayRate) && FMath::IsFinite(MaxPlayRate) &&
-		MinPlayRate > 0.f && MaxPlayRate >= MinPlayRate &&
-		Selection.StartTime >= MinStartTime && Selection.StartTime <= MaxStartTime &&
-		Selection.PlayRate >= MinPlayRate && Selection.PlayRate <= MaxPlayRate &&
-		!BodyLocalOffset.ContainsNaN() && Selection.GetPlaybackPosition(0.0, Position, Duration);
 }

@@ -77,11 +77,13 @@ bool IMGGroundPlacement::FindGround(UCharacterMovementComponent& Movement, doubl
 		Movement.bJustTeleported = bWasJustTeleported;
 		return Fail(TEXT("Capsule remains blocked after local recovery"));
 	}
+	constexpr double DownwardFloorSnapMultiplier = 2.0;
 	FFindFloorResult Floor;
 	Movement.FindFloor(Capsule->GetComponentLocation(), Floor, false);
 	const float FloorDistance = Floor.GetDistanceToFloor();
+	const double MaxDownwardFloorDist = MaxAdjustment * DownwardFloorSnapMultiplier + FloorGap();
 	if (!Floor.IsWalkableFloor() || !FMath::IsFinite(FloorDistance) ||
-	    FloorDistance > MaxAdjustment + FloorGap() || FloorDistance < -MaxAdjustment)
+	    FloorDistance > MaxDownwardFloorDist || FloorDistance < -MaxAdjustment)
 	{
 		Scope.RevertMove();
 		Movement.bJustTeleported = bWasJustTeleported;

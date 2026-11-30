@@ -22,6 +22,18 @@ namespace HeroMovement
 	constexpr int32 SimulationStateCount = 1;
 	constexpr float LandingBrakingDuration = 0.3f;
 	constexpr float LandingBrakingMultiplier = 2.5f;
+	constexpr float SprintGaitAngle = 50.f;
+	constexpr float SprintBlendStartAngle = 45.f;
+	constexpr float SprintBlendEndAngle = 55.f;
+	constexpr float SprintAccelerationStartSpeed = 300.f;
+	constexpr float SprintAccelerationEndSpeed = 700.f;
+	constexpr float SprintMinAccelerationScale = 0.375f;
+	constexpr float SprintFrictionEndSpeed = 500.f;
+	constexpr float SprintMinFrictionScale = 0.5f;
+	constexpr float WalkAccelerationScale = 0.625f;
+	constexpr float WalkFrictionScale = 0.5f;
+	constexpr float MaxDirectionMap = 2.f;
+	constexpr float IdleBrakingFriction = 3.f;
 }
 
 void UIMGHeroLocomotionComponent::BeginPlay()
@@ -47,7 +59,10 @@ void UIMGHeroLocomotionComponent::OnLocomotionReadyNative()
 {
 	ReleaseBindings();
 	UIMGAbilitySystemComponent* ASC = GetIMGAbilitySystemComponent();
-	if (!GetBoundMovement() || !ASC || !IsLocomotionReady()) { return; }
+	if (!GetBoundMovement() || !ASC || !IsLocomotionReady())
+	{
+		return;
+	}
 	BoundASC = ASC;
 	for (const FGameplayTag Tag : { FGameplayTag(IMGGameplayTags::Event_Movement_Gait_Sprint), FGameplayTag(IMGGameplayTags::Event_Movement_Gait_Walk),
 		FGameplayTag(IMGGameplayTags::Event_Movement_RotationMode_Aim), FGameplayTag(IMGGameplayTags::Event_Movement_RotationMode_Strafe) })
@@ -101,10 +116,22 @@ void UIMGHeroLocomotionComponent::RefreshRequestFromTags()
 	CurrentRequest = 0;
 	if (ASC && IsLocomotionReady())
 	{
-		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_Gait_Sprint)) { CurrentRequest |= HeroMovement::Sprint; }
-		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_Gait_Walk)) { CurrentRequest |= HeroMovement::Walk; }
-		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_RotationMode_Aim)) { CurrentRequest |= HeroMovement::Aim; }
-		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_RotationMode_Strafe)) { CurrentRequest |= HeroMovement::Strafe; }
+		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_Gait_Sprint))
+		{
+			CurrentRequest |= HeroMovement::Sprint;
+		}
+		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_Gait_Walk))
+		{
+			CurrentRequest |= HeroMovement::Walk;
+		}
+		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_RotationMode_Aim))
+		{
+			CurrentRequest |= HeroMovement::Aim;
+		}
+		if (ASC->HasMatchingGameplayTag(IMGGameplayTags::Event_Movement_RotationMode_Strafe))
+		{
+			CurrentRequest |= HeroMovement::Strafe;
+		}
 	}
 }
 
@@ -150,7 +177,10 @@ bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, con
 	UIMGCharacterMovementComponent* Movement = GetBoundMovement();
 	if (!Movement || Context.Parameters.Num() != LocomotionParameterCount
 		|| Context.SimulationState.Num() != HeroMovement::SimulationStateCount
-		|| !Super::CalculateMovementParameters(Request, Context, Input, bReplay, OutParameters)) { return false; }
+		|| !Super::CalculateMovementParameters(Request, Context, Input, bReplay, OutParameters))
+	{
+		return false;
+	}
 	Request &= HeroMovement::Mask;
 	FCharacterInputState InputState;
 	InputState.bWantsToSprint = (Request & HeroMovement::Sprint) != 0;
@@ -158,25 +188,34 @@ bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, con
 	InputState.bWantsToAim = (Request & HeroMovement::Aim) != 0;
 	InputState.bWantsToStrafe = (Request & HeroMovement::Strafe) != 0;
 	const bool bControllerFacing = InputState.bWantsToAim || InputState.bWantsToStrafe;
-	const bool bCanSprint = InputState.bWantsToSprint && (!bControllerFacing
-		|| (!Input.IsNearlyZero() && FMath::Abs(FMath::FindDeltaAngleDegrees(GetIMGCharacter()->GetActorRotation().Yaw, Input.Rotation().Yaw)) < 50.f));
+	const float InputAngle = Input.IsNearlyZero() ? HeroMovement::SprintBlendEndAngle
+		: FMath::Abs(FMath::FindDeltaAngleDegrees(GetIMGCharacter()->GetActorRotation().Yaw, Input.Rotation().Yaw));
+	const bool bCanSprint = InputState.bWantsToSprint && (!bControllerFacing || InputAngle < HeroMovement::SprintGaitAngle);
 	const EGait MoveGait = bCanSprint ? EGait::Sprint : (InputState.bWantsToWalk ? EGait::Walk : EGait::Run);
+	const float SprintAlpha = !InputState.bWantsToSprint ? 0.f : !bControllerFacing ? 1.f
+		: 1.f - FMath::SmoothStep(HeroMovement::SprintBlendStartAngle, HeroMovement::SprintBlendEndAngle, InputAngle);
+	const EGait BaseGait = InputState.bWantsToWalk ? EGait::Walk : EGait::Run;
 	const float Speed = Movement->Velocity.Size2D();
 	const float Map = GetDirectionMap(bControllerFacing);
-	const int32 SpeedParameter = MoveGait == EGait::Walk ? WalkSpeedParameter : (MoveGait == EGait::Sprint ? SprintSpeedParameter : RunSpeedParameter);
-	const FVector& Scale = MoveGait == EGait::Walk ? WalkDirectionScale : (MoveGait == EGait::Sprint ? SprintDirectionScale : RunDirectionScale);
-	OutParameters.MaxWalkSpeed = Context.Parameters[SpeedParameter].Value * GetDirectionScale(Scale, Map);
+	const int32 SpeedParameter = BaseGait == EGait::Walk ? WalkSpeedParameter : RunSpeedParameter;
+	const FVector& Scale = BaseGait == EGait::Walk ? WalkDirectionScale : RunDirectionScale;
+	const float BaseSpeed = Context.Parameters[SpeedParameter].Value * GetDirectionScale(Scale, Map);
+	const float SprintSpeed = Context.Parameters[SprintSpeedParameter].Value * GetDirectionScale(SprintDirectionScale, Map);
+	OutParameters.MaxWalkSpeed = FMath::Lerp(BaseSpeed, SprintSpeed, SprintAlpha);
 	OutParameters.MaxWalkSpeedCrouched *= GetDirectionScale(CrouchDirectionScale, Map);
 	OutParameters.bOrientRotationToMovement = !bControllerFacing;
 	OutParameters.bUseControllerDesiredRotation = bControllerFacing;
 	OutParameters.RotationRate = Movement->IsFalling() ? AirRotationRate : GroundRotationRate;
 	// Component baselines retain the original gait/speed relationships at their default values.
-	const float AccelerationScale = MoveGait == EGait::Sprint
-		? static_cast<float>(FMath::GetMappedRangeValueClamped(FVector2D(300.f, 700.f), FVector2D(1.f, 0.375f), Speed))
-		: (MoveGait == EGait::Walk ? 0.625f : 1.f);
-	const float FrictionScale = MoveGait == EGait::Sprint
-		? static_cast<float>(FMath::GetMappedRangeValueClamped(FVector2D(0.f, 500.f), FVector2D(0.5f, 1.f), Speed))
-		: (MoveGait == EGait::Walk ? 0.5f : 1.f);
+	const float SprintAccelerationScale = static_cast<float>(FMath::GetMappedRangeValueClamped(
+		FVector2D(HeroMovement::SprintAccelerationStartSpeed, HeroMovement::SprintAccelerationEndSpeed),
+		FVector2D(1.f, HeroMovement::SprintMinAccelerationScale), Speed));
+	const float SprintFrictionScale = static_cast<float>(FMath::GetMappedRangeValueClamped(
+		FVector2D(0.f, HeroMovement::SprintFrictionEndSpeed), FVector2D(HeroMovement::SprintMinFrictionScale, 1.f), Speed));
+	const float AccelerationScale = FMath::Lerp(BaseGait == EGait::Walk ? HeroMovement::WalkAccelerationScale : 1.f,
+		SprintAccelerationScale, SprintAlpha);
+	const float FrictionScale = FMath::Lerp(BaseGait == EGait::Walk ? HeroMovement::WalkFrictionScale : 1.f,
+		SprintFrictionScale, SprintAlpha);
 	OutParameters.MaxAcceleration *= AccelerationScale;
 	OutParameters.GroundFriction *= FrictionScale;
 	const bool bLandingBraking = Context.SimulationState[HeroMovement::LandingTimeRemainingState] > 0.f;
@@ -193,12 +232,15 @@ bool UIMGHeroLocomotionComponent::CalculateMovementParameters(uint8 Request, con
 float UIMGHeroLocomotionComponent::GetDirectionMap(bool bControllerFacing) const
 {
 	const UIMGCharacterMovementComponent* Movement = GetBoundMovement();
-	if (!Movement || !bControllerFacing || !IsValid(ResolvedStrafeSpeedMapCurve)) { return 0.f; }
+	if (!Movement || !bControllerFacing || !IsValid(ResolvedStrafeSpeedMapCurve))
+	{
+		return 0.f;
+	}
 	const FVector Forward = FRotationMatrix(GetIMGCharacter()->GetActorRotation()).GetScaledAxis(EAxis::X);
 	const float Cosine = static_cast<float>(FVector::DotProduct(Forward, Movement->Velocity.GetSafeNormal2D()));
 	const float Angle = Movement->Velocity.IsNearlyZero() ? 0.f : FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Cosine, -1.f, 1.f)));
 	const float Value = ResolvedStrafeSpeedMapCurve->GetFloatValue(FMath::Abs(Angle));
-	return FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.f, 2.f) : 0.f;
+	return FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.f, HeroMovement::MaxDirectionMap) : 0.f;
 }
 
 float UIMGHeroLocomotionComponent::GetDirectionScale(const FVector& Scales, float Map) const
@@ -217,5 +259,5 @@ void UIMGHeroLocomotionComponent::HandleLanded(const FHitResult&)
 float UIMGHeroLocomotionComponent::CalculateBrakingFriction() const
 {
 	const UIMGCharacterMovementComponent* Movement = GetBoundMovement();
-	return Movement && Movement->GetCurrentAcceleration().IsZero() ? 3.f : 0.f;
+	return Movement && Movement->GetCurrentAcceleration().IsZero() ? HeroMovement::IdleBrakingFriction : 0.f;
 }

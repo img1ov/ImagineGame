@@ -1362,7 +1362,9 @@ bool FIMGTraversalDetector::Detect(
 	    ? FMath::Lerp(Settings.MinSearchDistanceScale, 1.f,
 	          FMath::Clamp(SearchSpeed / Settings.SpeedForMaxSearchDistance, 0.f, 1.f))
 	    : 1.f;
-	const float SearchDistance = Settings.SearchDistance * SearchScale;
+	const float ExtraSearchDistance =
+	    FMath::IsFinite(Query.ExtraSearchDistance) ? FMath::Max(0.f, Query.ExtraSearchDistance) : 0.f;
+	const float SearchDistance = Settings.SearchDistance * SearchScale + ExtraSearchDistance;
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 
 	if (IMGTraversalDebug::IsEnabled())
@@ -1413,7 +1415,7 @@ bool FIMGTraversalDetector::Detect(
 			    ? Settings.AutomaticLowerSearchDistance : Settings.AutomaticUpperSearchDistance;
 			LayerMaxDistance = FMath::Min(LayerMaxDistance, AutomaticDistance);
 		}
-		const float LayerDistance = LayerMaxDistance * SearchScale;
+		const float LayerDistance = LayerMaxDistance * SearchScale + ExtraSearchDistance;
 		// A miss proves clearance only as far as this layer was actually swept.
 		SearchLayerDistances[LayerIndex] = LayerDistance;
 		ProbeHits.Reset();
@@ -1580,7 +1582,31 @@ bool FIMGTraversalDetector::Detect(
 		}
 #endif
 	}
-	EdgeOrder.Sort([&Edges](int32 A, int32 B) { return Edges[A].Score < Edges[B].Score; });
+	if (EdgeOrder.Num() > 1)
+	{
+		const bool bUseLedgeHint = Query.bHasHintFrontLedge && !Query.HintFrontLedge.ContainsNaN() &&
+		    FMath::IsFinite(Query.HintMatchRadius) && Query.HintMatchRadius > 0.f;
+		const double HintRadiusSq = bUseLedgeHint ? FMath::Square(static_cast<double>(Query.HintMatchRadius)) : 0.0;
+		EdgeOrder.Sort([&Edges, bUseLedgeHint, HintRadiusSq, HintLoc = Query.HintFrontLedge](int32 A, int32 B)
+		{
+			if (bUseLedgeHint)
+			{
+				const double DistSqA = FVector::DistSquared(Edges[A].HighestPoint, HintLoc);
+				const double DistSqB = FVector::DistSquared(Edges[B].HighestPoint, HintLoc);
+				const bool bMatchA = DistSqA <= HintRadiusSq;
+				const bool bMatchB = DistSqB <= HintRadiusSq;
+				if (bMatchA != bMatchB)
+				{
+					return bMatchA;
+				}
+				if (bMatchA)
+				{
+					return DistSqA < DistSqB;
+				}
+			}
+			return Edges[A].Score < Edges[B].Score;
+		});
+	}
 	float MidHeightApproachClearance = SearchDistance;
 	for (int32 LayerIndex = 1; LayerIndex < FMath::Min(ProbeLayerCount, 4); ++LayerIndex)
 	{
@@ -1618,7 +1644,7 @@ bool FIMGTraversalDetector::Detect(
 		if (bValid)
 		{
 			const float CandidateDistance = FVector::Dist2D(Origin, Candidate.FrontLedge.GetLocation());
-			if (CandidateDistance > Settings.MaxAnimationReachDistance)
+			if (CandidateDistance > Settings.MaxAnimationReachDistance + ExtraSearchDistance)
 			{
 				OutFailure = EIMGTraversalFailure::OutOfReach;
 #if IMG_TRAVERSAL_DEBUG_ENABLED

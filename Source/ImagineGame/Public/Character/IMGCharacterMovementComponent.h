@@ -55,7 +55,7 @@ struct IMAGINEGAME_API FIMGCharacterNetworkMoveData : FCharacterNetworkMoveData
 	uint32 MovementContextGeneration = 0;
 	uint32 MovementContextHash = 0;
 	uint32 MovementParameterHash = 0;
-	FIMGRagdollMovementInput RagdollInput;
+	FRagdollMovementInput RagdollInput;
 
 	virtual void ClientFillNetworkMoveData(const FSavedMove_Character& ClientMove, ENetworkMoveType MoveType) override;
 	virtual bool Serialize(UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap, ENetworkMoveType MoveType) override;
@@ -84,10 +84,10 @@ struct IMAGINEGAME_API FIMGCharacterMoveResponseDataContainer : FCharacterMoveRe
 	bool bHasRagdollState = false;
 	/** Correlates the native result with placement, even if the snapshot changed before packing. */
 	bool bRagdollPlacementReflected = false;
-	FIMGRagdollRepState RagdollState;
+	FRagdollRepState RagdollState;
 
 	bool bHasRagdollBodyReference = false;
-	FIMGRagdollBodyReference RagdollBodyReference;
+	FRagdollBodyReference RagdollBodyReference;
 
 	virtual void ServerFillResponseData(const UCharacterMovementComponent& CharacterMovement, const FClientAdjustment& PendingAdjustment) override;
 	virtual bool Serialize(UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap) override;
@@ -102,7 +102,7 @@ class UIMGCharacterMovementComponent;
  * The movement component owns this live state. AIMGCharacter only keeps the
  * replicated snapshot used to synchronize simulated proxies.
  */
-struct IMAGINEGAME_API FIMGStanceStateMachine
+struct IMAGINEGAME_API FStanceStateMachine
 {
 	EIMGStance GetCurrentStance() const { return CurrentStance; }
 	EIMGStance GetDesiredStance() const { return DesiredStance; }
@@ -148,7 +148,7 @@ struct FIMGCharacterGroundInfo
 };
 
 /** Transient runtime state for the opaque Locomotion request provider and fingerprint sync. */
-struct FIMGMovementRequestRuntime
+struct FMovementRequestRuntime
 {
 	TWeakObjectPtr<UObject> Source;
 	FMovementRequestCapture CaptureDelegate;
@@ -167,6 +167,11 @@ struct FIMGMovementRequestRuntime
 	uint32 ParameterHash = 0;
 	float ContextTimeStamp = 0.f;
 	float SimulationTimeRemaining = 0.f;
+	bool bPhysicsEntryPrepared = false;
+	uint8 PreparedPhysicsMode = 0;
+	FVector PreparedVelocity = FVector::ZeroVector;
+	FVector PreparedAcceleration = FVector::ZeroVector;
+	FQuat PreparedRotation = FQuat::Identity;
 	FMovementSimulationContext AdjustmentContext;
 	uint32 AdjustmentGeneration = 0;
 	float AdjustmentTimeStamp = 0.f;
@@ -175,26 +180,33 @@ struct FIMGMovementRequestRuntime
 };
 
 /** Transient runtime state for autonomous proxy bounded locomotion-correction mesh smoothing. */
-struct FIMGAutonomousMeshSmoothingState
+struct FAutonomousMeshSmoothingState
 {
 	TWeakObjectPtr<USkeletalMeshComponent> Mesh;
 	TOptional<FVector> PreCorrectionLocation;
 	FVector WorldOffset = FVector::ZeroVector;
 	FVector AppliedRelativeOffset = FVector::ZeroVector;
 	FVector AppliedRelativeLocation = FVector::ZeroVector;
+	bool bRootMotionCorrection = false;
 
 	void ResetTracking();
 };
 
 /** Transient non-replicated runtime state for Ragdoll movement coordination. */
-struct FIMGRagdollMovementRuntime
+struct FRagdollMovementRuntime
 {
-	FIMGRagdollBodyReference ActiveBodyReference;
+	FRagdollBodyReference ActiveBodyReference;
 	uint32 BodyReferenceSequence = 0;
 	double BodyReferencePublishTime = -1.0;
 
-	FIMGRagdollMovementInput SubmittedInput;
-	TOptional<FIMGRagdollRepState> ReplayState;
+	FRagdollMovementInput SubmittedInput;
+	TOptional<FRagdollRepState> ReplayState;
+	TOptional<FRagdollRepState> RecoveryPredictionBase;
+	FRagdollMovementInput RecoveryPredictionInput;
+	FTransform RecoveryPredictionOrigin = FTransform::Identity;
+	uint32 RecoveryPredictionAttempt = 0;
+	uint32 RejectedRecoveryAttempt = 0;
+	uint16 RejectedRecoverySession = 0;
 	bool bSkipReplayMove = false;
 	TWeakObjectPtr<UObject> InputSource;
 	double InputSampleTime = -1.0;
@@ -210,9 +222,10 @@ struct FIMGRagdollMovementRuntime
 	uint16 ProxyEnteredSession = 0;
 
 	TWeakObjectPtr<AController> OwningController;
-	EIMGRagdollIssue Issue = EIMGRagdollIssue::None;
+	ERagdollIssue Issue = ERagdollIssue::None;
 	bool bTransitioning = false;
 	bool bAwaitingInitialInput = false;
+	bool bFirstAcceptedMove = false;
 	FVector LocalLaunchVelocity = FVector::ZeroVector;
 	uint16 LocalLaunchSession = 0;
 
@@ -263,9 +276,7 @@ public:
 	UE_API virtual void SimulateMovement(float DeltaTime) override;
 	UE_API virtual void SimulatedTick(float DeltaSeconds) override;
 	UE_API virtual void SmoothClientPosition(float DeltaSeconds) override;
-	// Called after the default body's physics blend, before visible parts consume its pose.
-	UE_API void FinalizeAutonomousMeshSmoothing();
-	/** Shared world-space presentation offset after owner correction replay; never changes collision or simulation. */
+	/** Shared presentation offset after owner correction replay; never changes the capsule or move history. */
 	UE_API FVector GetAutonomousCorrectionOffset() const;
 	UE_API virtual float GetMaxSpeed() const override;
 	UE_API virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
@@ -347,28 +358,28 @@ public:
 	UE_API bool HasRagdollNetworkMovementMode() const;
 
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|CharacterMovement|Ragdoll")
-	UE_API bool StartRagdollMovement(const FIMGRagdollSettings& Settings, FVector AdditionalVelocity = FVector::ZeroVector);
+	UE_API bool StartRagdollMovement(const FRagdollSettings& Settings, FVector AdditionalVelocity = FVector::ZeroVector);
 
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|CharacterMovement|Ragdoll")
 	UE_API bool RecoverRagdollMovement(int32 ExpectedSession);
 
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "IMG|CharacterMovement|Ragdoll")
-	UE_API bool QueryRagdollRecovery(int32 ExpectedSession, FTransform& OutTransform, EIMGRagdollIssue& OutIssue, FVector BodyLocalOffset = FVector::ZeroVector) const;
+	UE_API bool QueryRagdollRecovery(int32 ExpectedSession, FTransform& OutTransform, ERagdollIssue& OutIssue, FVector BodyLocalOffset = FVector::ZeroVector) const;
 
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|CharacterMovement|Ragdoll")
 	UE_API bool RecoverRagdollMovementAt(int32 ExpectedSession, const FTransform& Transform, FVector BodyLocalOffset = FVector::ZeroVector);
 
 	/** Source/ability validates its action first. This is the authority movement commit, not a client RPC. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|CharacterMovement|Ragdoll")
-	UE_API bool TransitionRagdollMovementAt(int32 ExpectedSession, const FIMGRagdollTransitionRequest& Request, int32& OutTransitionRevision);
+	UE_API bool TransitionRagdollMovementAt(int32 ExpectedSession, const FRagdollTransitionRequest& Request, int32& OutTransitionRevision);
 
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "IMG|CharacterMovement|Ragdoll")
-	UE_API bool QueryRagdollTransition(int32 ExpectedSession, const FIMGRagdollTransitionRequest& Request, EIMGRagdollIssue& OutIssue) const;
+	UE_API bool QueryRagdollTransition(int32 ExpectedSession, const FRagdollTransitionRequest& Request, ERagdollIssue& OutIssue) const;
 
 	UE_API bool IsRagdollTransitionReady(int32 ExpectedSession, int32 ExpectedRevision) const;
 
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|CharacterMovement|Ragdoll")
-	UE_API bool StopRagdollMovement(EIMGRagdollEndReason Reason = EIMGRagdollEndReason::Interrupted, int32 ExpectedSession = 0);
+	UE_API bool StopRagdollMovement(ERagdollEndReason Reason = ERagdollEndReason::Interrupted, int32 ExpectedSession = 0);
 
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "IMG|CharacterMovement|Ragdoll")
 	UE_API void CompleteRagdollRecovery(int32 ExpectedSession, bool bInterrupted = false);
@@ -381,16 +392,19 @@ public:
 
 	UE_API bool IsRagdollRecovering() const;
 	UE_API bool IsRagdollRecoveryReady() const;
-	UE_API const FIMGRagdollRepState& GetRagdollMovementState() const;
+	UE_API bool PredictRagdollRecovery(int32 Session, uint32 Attempt, const FTransform& Transform, FVector BodyLocalOffset);
+	UE_API void RejectRagdollRecoveryPrediction(int32 Session, uint32 Attempt);
+	UE_API bool HasRagdollRecoveryPrediction(int32 Session) const;
+	UE_API const FRagdollRepState& GetRagdollMovementState() const;
 
 	/** Current accepted anchor in local world space. False until phase/mode/clock match, or when invalid/stale. */
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "IMG|CharacterMovement|Ragdoll")
-	UE_API bool GetRagdollBodyReference(int32 ExpectedSession, FIMGRagdollBodyReference& OutReference) const;
+	UE_API bool GetRagdollBodyReference(int32 ExpectedSession, FRagdollBodyReference& OutReference) const;
 
-	UE_API void ReceiveRagdollMovementState(const FIMGRagdollRepState& State);
+	UE_API void ReceiveRagdollMovementState(const FRagdollRepState& State);
 
 	UFUNCTION(BlueprintPure, Category = "IMG|CharacterMovement|Ragdoll")
-	EIMGRagdollPhase GetRagdollMovementPhase() const { return ActiveRagdollState.Phase; }
+	ERagdollPhase GetRagdollMovementPhase() const { return ActiveRagdollState.Phase; }
 
 	UFUNCTION(BlueprintPure, Category = "IMG|CharacterMovement|Ragdoll")
 	int32 GetRagdollMovementSession() const { return ActiveRagdollState.Session; }
@@ -401,15 +415,14 @@ public:
 	UE_API void ResetRagdollMeshSmoothing(int32 ExpectedSession);
 
 	UFUNCTION(BlueprintPure, Category = "IMG|CharacterMovement|Ragdoll")
-	EIMGRagdollIssue GetRagdollMovementIssue() const { return RagdollRuntime.Issue; }
+	ERagdollIssue GetRagdollMovementIssue() const { return RagdollRuntime.Issue; }
 
 	UPROPERTY(BlueprintAssignable, Category = "IMG|CharacterMovement|Ragdoll")
 	FIMGRagdollMovementEvent OnRagdollMovementUpdated;
 
-	UE_API FIMGRagdollMovementInput CaptureRagdollInput() const;
+	UE_API FRagdollMovementInput CaptureRagdollInput() const;
 	/** Cached live input, or the saved historical input while replaying. Never samples the body. */
-	UE_API FIMGRagdollMovementInput GetRagdollMovementInput() const;
-	UE_API bool FindRagdollRecoveryTransform(FTransform& OutTransform) const;
+	UE_API FRagdollMovementInput GetRagdollMovementInput() const;
 
 protected:
 	UE_API virtual float ComputeAnalogInputModifier() const override;
@@ -430,7 +443,7 @@ protected:
 	UE_API virtual bool SupportsRagdollTransitionMode(EMovementMode TargetMode, uint8 TargetCustomMode) const;
 
 	//~ Stance internals
-	FIMGStanceStateMachine StanceMachine;
+	FStanceStateMachine StanceMachine;
 	bool CanEnterStance(EIMGStance NewStance) const;
 	bool ApplyStanceTransition(EIMGStance PreviousStance, EIMGStance NewStance, bool bClientSimulation);
 	bool ResizeForCrawlTransition(EIMGStance PreviousStance, EIMGStance NewStance, bool bClientSimulation);
@@ -443,7 +456,7 @@ protected:
 	bool CaptureMovementRequestContext(bool bCaptureRequest = true);
 	void ResolveMovementContext(FMovementSimulationContext& Context) const;
 	void ResetMovementRequestHistory();
-	FIMGMovementRequestRuntime MovementRequestRuntime;
+	FMovementRequestRuntime MovementRequestRuntime;
 
 	//~ Ragdoll internals
 	bool BuildRagdollPlacement(
@@ -451,30 +464,32 @@ protected:
 		bool bRequireFloor,
 		const FVector& BodyLocalOffset,
 		FTransform& OutTransform,
-		EIMGRagdollIssue& OutIssue) const;
+		ERagdollIssue& OutIssue) const;
 	bool ValidateRagdollTransitionRequest(
 		int32 ExpectedSession,
-		const FIMGRagdollTransitionRequest& Request,
+		const FRagdollTransitionRequest& Request,
 		FTransform& OutPlacement,
-		EIMGRagdollIssue& OutIssue) const;
+		ERagdollIssue& OutIssue) const;
+	void RollbackRagdollTransition(const FTransform& Transform, const FVector& PreviousVelocity);
+	void RestoreCapsuleFromRecoveryPrediction(const FTransform& Origin, const FRagdollMovementInput& Input);
 
 	UFUNCTION()
 	void OnRep_RagdollMovementState();
 	UFUNCTION()
 	void OnRep_RagdollBodyReference();
 
-	void ReceiveRagdollBodyReference(const FIMGRagdollBodyReference& Reference);
-	void PublishRagdollBodyReference(const FVector& PelvisLocation, EIMGRagdollIssue Issue);
+	void ReceiveRagdollBodyReference(const FRagdollBodyReference& Reference);
+	void PublishRagdollBodyReference(const FVector& PelvisLocation, ERagdollIssue Issue);
 	void PublishRagdollMovementState();
-	void FinishRagdollMovement(EIMGRagdollEndReason Reason, bool bLeaveMode, bool bKeepPlacement = false);
-	void SetRagdollMovementIssue(EIMGRagdollIssue Issue);
+	void FinishRagdollMovement(ERagdollEndReason Reason, bool bLeaveMode, bool bKeepPlacement = false);
+	void SetRagdollMovementIssue(ERagdollIssue Issue);
 	void ClearRagdollMovementResources();
 	FTransform GetRagdollPlacementTransform() const;
 	void ApplyRagdollRecoveryTransform(const FTransform& Transform);
 	void UpdateRagdollMovementState();
 	void TickRagdollRemoteInputTimeout();
-	const FIMGRagdollRepState& GetRagdollSimulationState() const;
-	void PrepareRagdollReplayMove(const FIMGRagdollRepState& State, uint8 PackedMode);
+	const FRagdollRepState& GetRagdollSimulationState() const;
+	void PrepareRagdollReplayMove(const FRagdollRepState& State, uint8 PackedMode, uint32 RecoveryAttempt);
 	void FinishRagdollReplay();
 
 	FIMGCustomMovementMode_Ragdoll RagdollMode;
@@ -482,15 +497,15 @@ protected:
 	FIMGCharacterMoveResponseDataContainer IMGMoveResponseData;
 
 	UPROPERTY(ReplicatedUsing = OnRep_RagdollMovementState)
-	FIMGRagdollRepState ReplicatedRagdollState;
+	FRagdollRepState ReplicatedRagdollState;
 
 	UPROPERTY(Transient)
-	FIMGRagdollRepState ActiveRagdollState;
+	FRagdollRepState ActiveRagdollState;
 
 	UPROPERTY(ReplicatedUsing = OnRep_RagdollBodyReference)
-	FIMGRagdollBodyReference ReplicatedRagdollBodyReference;
+	FRagdollBodyReference ReplicatedRagdollBodyReference;
 
-	FIMGRagdollMovementRuntime RagdollRuntime;
+	FRagdollMovementRuntime RagdollRuntime;
 
 	// Cached ground info for the character. Do not access this directly! It's only updated when accessed via GetGroundInfo().
 	FIMGCharacterGroundInfo CachedGroundInfo;
@@ -500,7 +515,7 @@ protected:
 
 	friend class FSavedMove_IMG;
 	friend struct FIMGCharacterMoveResponseDataContainer;
-	friend struct FIMGStanceStateMachine;
+	friend struct FStanceStateMachine;
 	friend class FIMGCustomMovementMode_Ragdoll;
 
 private:
@@ -514,15 +529,20 @@ private:
 		const FIMGCharacterMoveResponseDataContainer& Response,
 		bool bAcceptedAckAdvance,
 		const FNetworkPredictionData_Client_Character*& ClientData);
+	bool ShouldDiscardRagdollCorrection(const FIMGCharacterMoveResponseDataContainer& Response,
+		const FSavedMove_Character& CorrectedMove, bool& bPreEntryCorrection) const;
+	void LogMovementCorrectionResponse(const FIMGCharacterMoveResponseDataContainer& Response,
+		const FNetworkPredictionData_Client_Character* ClientData,
+		bool bDiscardCorrection, bool bPreEntryCorrection, bool bAckAdvanced) const;
 
 	USkeletalMeshComponent* GetAutonomousSmoothingMesh() const;
 	void FinishAutonomousMeshCorrection();
-	void ApplyAutonomousMeshOffset(bool bAfterPhysics = false);
+	void ApplyAutonomousMeshOffset();
 	void RemoveAutonomousMeshOffset();
 	void ResetAutonomousMeshSmoothing();
 	void DecayAutonomousMeshOffset(float DeltaTime);
 
-	FIMGAutonomousMeshSmoothingState AutonomousMeshSmoothing;
+	FAutonomousMeshSmoothingState AutonomousMeshSmoothing;
 };
 
 #undef UE_API
