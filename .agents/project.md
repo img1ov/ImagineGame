@@ -11,8 +11,8 @@
 - 新规则先核对所有者、权限、复制与生命周期；共享机制扩展核心职责，玩法规则放对应 Game Feature。
 - 跨工程 PA/PCA/物理材质对照、用户资料包、骨骼框架适配和统一脚本入口见 [PA/PCA 迁移流程](physics-asset-migration.md)；资产基线与Ragdoll运行时职责见 [Ragdoll](ragdoll.md)。
 - Lyra 参考：`D:/Application/UnrealProjects/LyraStarterGame`（已核对本地源码）。核心源码保留本工程移动、Bot、Traversal 扩展；TopDownArena、LyraExtTool、自动化示例与发布脚本未迁入。文件对应不代表行为一致。
-- GTA 参考当前位于 `D:/Workspace/Learning/Sources/GTAV Source/src/dev_ng/game`，工程导航见该快照根目录 `AGENTS.md`；引擎侧 IK 在 `src/dev_ng/rage/base/src/crbody/iksolver.*`。2026-11-29已核对新位置，旧 `C:/Application/gta5` 路径不存在。该源码快照用于静态对照，发行版配置另行验证；本工程保留 UE/GAS/CMC 网络体系。
-- UE 源码当前位于 `D:/Workspace/UnrealEngine/UE_5.8/Engine/Source`，`Engine/Build/Build.version` 为 5.8.4。GAS 在 `Engine/Plugins/Runtime/GameplayAbilities`，MotionWarping 在 `Engine/Plugins/Animation/MotionWarping`。当前工程有 Game/Editor Target 和编辑器 Validator/ContentValidationCommandlet；独立 Client/Server、渠道 Target 按打包需求设计。
+- GTA 参考当前位于 `C:/Application/gta5/src/dev_ng/game`，工程导航见 `C:/Application/gta5/AGENTS.md`；引擎侧 IK 在 `src/dev_ng/rage/base/src/crbody/iksolver.*`，NaturalMotion 行为在 `src/dev_ng/rage/naturalmotion/src/rockstar`。2026-12-01 已按用户提供的位置回读源码；此前记录的 `D:/Workspace/Learning/Sources/GTAV Source` 当前不存在。该源码快照用于静态对照，发行版配置另行验证；本工程保留 UE/GAS/CMC 网络体系。
+- UE 源码当前位于 `D:/Application/UnrealEngine/UE_5.8/Engine/Source`（2026-12-01 经 `Saved/Logs/ImagineGame.log` 与本地头文件回读确认，版本 5.8.4；此前记录的 `D:/Workspace/UnrealEngine/UE_5.8` 不存在）。GAS 在 `Engine/Plugins/Runtime/GameplayAbilities`，MotionWarping 在 `Engine/Plugins/Animation/MotionWarping`，PBIK 在 `Engine/Plugins/Experimental/FullBodyIK/Source/PBIK`。当前工程有 Game/Editor Target 和编辑器 Validator/ContentValidationCommandlet；独立 Client/Server、渠道 Target 按打包需求设计。
 
 ## 编辑器资产搜索缓存诊断
 

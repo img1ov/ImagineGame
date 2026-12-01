@@ -9,7 +9,6 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "HAL/IConsoleManager.h"
-#include "Misc/ScopeExit.h"
 
 struct FRagdollPlacementContext
 {
@@ -43,26 +42,33 @@ namespace IMGRagdollMode
 	TAutoConsoleVariable<int32> DebugDraw(
 		TEXT("IMG.Ragdoll.DebugDraw"),
 		0,
-		TEXT("0: off, 1: actual CMC capsule/follow target, 2: also placement candidates/support/path."),
+		TEXT("0: off, 1: actual CMC capsule/follow target and get-up full-body contacts/grounding, 2: also placement candidates/support/path and grounding probes."),
 		ECVF_Cheat);
 
 	void DrawMovementAnchor(const UIMGCharacterMovementComponent& Movement)
 	{
 		const ACharacter* Character = Movement.GetCharacterOwner();
 		if (DebugDraw.GetValueOnGameThread() < 1 || !Movement.HasValidData()
-			|| !IsValid(Character) || Character->bClientUpdating || !Movement.IsRagdollMovementMode())
+			|| !IsValid(Character) || Character->bClientUpdating
+			|| Movement.GetRagdollMovementPhase() == ERagdollPhase::Inactive)
 		{
 			return;
 		}
 		const UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
+		if (!IsValid(Capsule) || !Movement.GetWorld())
+		{
+			return;
+		}
 		const FVector Location = Movement.UpdatedComponent->GetComponentLocation();
 		DrawDebugCapsule(Movement.GetWorld(), Location, Capsule->GetScaledCapsuleHalfHeight(),
 			Capsule->GetScaledCapsuleRadius(), Movement.UpdatedComponent->GetComponentQuat(),
 			FColor::Cyan, false, 0.f);
 		DrawDebugString(Movement.GetWorld(), Location - Movement.GetGravityDirection() * Capsule->GetScaledCapsuleHalfHeight(),
-			FString::Printf(TEXT("CMC %s %s Role=%d Session=%d %s"),
+			FString::Printf(TEXT("CMC %s %s Role=%d Session=%d Phase=%s %s"),
 				*Movement.GetWorld()->GetName(), *Character->GetName(), static_cast<int32>(Character->GetLocalRole()),
-				Movement.GetRagdollMovementSession(), *Location.ToCompactString()), nullptr, FColor::Cyan, 0.f);
+				Movement.GetRagdollMovementSession(),
+				Movement.IsRagdollRecovering() ? TEXT("Recovering") : TEXT("Simulating"),
+				*Location.ToCompactString()), nullptr, FColor::Cyan, 0.f);
 	}
 
 	TAutoConsoleVariable<float> DebugDuration(
@@ -272,6 +278,31 @@ bool FIMGCustomMovementMode_Ragdoll::ResolveWalkableFloorPosition(
 	return false;
 }
 
+void FIMGCustomMovementMode_Ragdoll::DrawDebug(const UIMGCharacterMovementComponent& Movement) const
+{
+#if ENABLE_DRAW_DEBUG
+	// Recovery uses Walking, so the drawing belongs to the outer CMC tick rather than Custom physics.
+	IMGRagdollMode::DrawMovementAnchor(Movement);
+	const ACharacter* Character = Movement.GetCharacterOwner();
+	if (IMGRagdollMode::DebugDraw.GetValueOnGameThread() < 2 || !Movement.HasValidData()
+		|| !IsValid(Character) || Character->bClientUpdating || !Movement.IsRagdollRecovering()
+		|| !Movement.GetRagdollMovementState().bHasRecovery)
+	{
+		return;
+	}
+	const UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
+	const FTransform Placement = Movement.GetRagdollPlacementTransform();
+	if (!IsValid(Capsule) || !Movement.GetWorld() || !Placement.IsValid())
+	{
+		return;
+	}
+	DrawDebugCapsule(Movement.GetWorld(), Placement.GetLocation(), Capsule->GetScaledCapsuleHalfHeight(),
+		Capsule->GetScaledCapsuleRadius(), Placement.GetRotation(), FColor::Orange, false, 0.f);
+	DrawDebugLine(Movement.GetWorld(), Placement.GetLocation(), Movement.UpdatedComponent->GetComponentLocation(),
+		FColor::Orange, false, 0.f);
+#endif
+}
+
 void FIMGCustomMovementMode_Ragdoll::Enter(UIMGCharacterMovementComponent& Movement)
 {
 	if (!Movement.HasValidData())
@@ -477,10 +508,6 @@ void FIMGCustomMovementMode_Ragdoll::Simulate(UIMGCharacterMovementComponent& Mo
 	{
 		return;
 	}
-
-#if ENABLE_DRAW_DEBUG
-	ON_SCOPE_EXIT { IMGRagdollMode::DrawMovementAnchor(Movement); };
-#endif
 
 	if (!Movement.CharacterOwner->bClientUpdating)
 	{

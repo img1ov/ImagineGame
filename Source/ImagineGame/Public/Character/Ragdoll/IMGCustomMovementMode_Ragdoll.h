@@ -15,6 +15,7 @@ public:
 	void AcquireOrientation(UIMGCharacterMovementComponent& Movement);
 	void ReleaseOrientation(UIMGCharacterMovementComponent& Movement);
 	void Simulate(UIMGCharacterMovementComponent& Movement, float DeltaTime);
+	void DrawDebug(const UIMGCharacterMovementComponent& Movement) const;
 
 	bool FindRecoveryTransform(
 		const UIMGCharacterMovementComponent& Movement,

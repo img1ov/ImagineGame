@@ -129,7 +129,7 @@
 - 默认 PhysicalAnimation 的瞬转/倒地一帧错向，先按[动画时序诊断](animation.md#物理混合offsetrootbone-与外观姿势时序)区分胶囊、主Mesh目标、主身体和可见Part；检查生产/消费阶段后再调参。
 - IMG.Movement.NetDiagnostics 1 对照 RagdollAdmission、RagdollFirstMove 与 Correction 的 Move/Session/ACK；级别 2 增加 RagdollFollow 的物理目标、身体速度与胶囊速度。普通自主端 MeshOffset 的诊断仍见 [普通移动](locomotion.md)。
 - Log LogIMG Verbose 查看 Ragdoll Entry 的 Role/Session、PhysicsPoseError、Fresh/Reference、初始平移/速度及胶囊/Mesh/pelvis 朝向，另有 State/ExitRejected；Log LogIMGAbilitySystem Verbose 查看 RagdollGA 与 Montage 前置等待原因。数值异常须结合角色、时间、会话与真实表现核对，日志名称不证明因果。
-- IMG.Ragdoll.DebugDraw 为 0 关闭、1 跟随/失败目标、2 恢复候选/支撑/通路；DebugDuration 默认 2 秒仅影响显式查询。编译/静态检查不代替原地/移动入场、旋转、恢复和三端网络运行验收。
+- IMG.Ragdoll.DebugDraw 为0关闭、1当前CMC胶囊/跟随失败目标与起身全身IK接触/坡面、2另加恢复候选/支撑/通路、批准恢复位置（橙色胶囊）及整身/四肢探针。实际CMC胶囊为青色，标注Session/Simulating或Recovering；`FIMGCustomMovementMode_Ragdoll::DrawDebug` 由CMC外层Tick在原生移动更新后调用，覆盖自由倒地以及切回Walking的完整Recovering阶段，每帧只绘制一次，不从物理子步/预测重放重复绘制。结束/取消/移交使Phase变为Inactive后停止逐帧绘制；批准位置是起身初始参照，与根运动后的当前胶囊分别显示。DebugDuration默认2秒仅影响显式查询留下的图形，不延长逐帧胶囊显示。编译/静态检查不代替原地/移动入场、旋转、恢复和三端网络运行验收。
 
 ## GTA 对照与明确待做
 
@@ -149,6 +149,18 @@
 - 随机 seed 仅约束消费该 seed 的行为，不能保证 Chaos 接触确定；TaskNM.cpp::SwitchClonePedToRagdoll（6043）复制 seed 也不能证明全骨骼回滚。当前不为没有消费者的随机状态新增复制字段。稀疏姿态约束、深穿透脱困、LOD/预算与载体救援仍需独立范围和运行证据。
 - **待做：倒地玩家方向输入（用户要求本轮仅调查，不接入）。** TaskNM.cpp::ProcessPhysics（2627）受 GetPlayerDataHasControlOfRagdoll 或默认 false 的开发开关门控；commands_player.cpp::CommandGivePlayerRagdollControl（2585）显式授权，Ped.cpp::SwitchToAnimated 清标记。摇杆按相机 heading 转为水平力，强度乘输入幅度、质量和行为控制系数，作用于身体根部；标记分支还发 NM look-at/body-turn，无输入时有注释标明 Drinking 来源的随机倾斜，不能当成普通倒地默认控制。
 - IMG 当前 Input_Move → AddMovementIntent → AddMovementInput 仍是普通意图链，Ragdoll Mode 不用普通 Acceleration 施力，身体上的 AddForce 只用于网络收敛。以后在现有输入入口分流、身体 PrePhysics 消费有界控制请求，明确 Session/角色/时效、三端准入与稳定计时关系；不直接移动胶囊、不建立第二个输入/移动权威，也不机械照搬 GTA 单位或 NM 行为。
+
+### GTA 起身手部 IK 核对（2026-12-01）
+
+- **当前需求边界：只在起身动画阶段处理手部 IK，其余倒地阶段交给物理；起身动画包含手撑地阶段。** 不能把 NaturalMotion 倒地保护行为当作起身手部 IK 的实现证据。
+- 已核对 `task/Physics/TaskBlendFromNM.cpp::DoingBlendOut_OnEnter`（249）创建 `CTaskGetUp`；`task/Movement/TaskGetUp.cpp` 的单片/方向混合起身路径、IK 调用和清理中，未找到为左右手地面接触单独提交 Arm IK 目标的调用。`ik/solvers/ArmIkSolver.cpp::CanUpdate`（1009）在 Ragdoll 时拒绝更新，但退出 Ragdoll 后可以响应其他来源的普通请求；不能由此推断起身专门启用了双手撑地 IK。
+- **明确存在的是整身坡面适配。** `TaskGetUp.cpp` 在 `SwitchToAnimated` 后调用 `ActivateSlopeFixup`（4755/4762），按 `CNmBlendOutSet::BOSF_AllowRootSlopeFixup` 决定接入。`RootSlopeFixupSolver.cpp` 使用左右锁骨、大腿和小腿六个探测点（49、436），估算地面坡度；`Apply`（312）修改骨架 root 的 Pitch/Roll 并更新骨架，不独立求解双臂或生成手掌接触点。动画事件 `BlendOutRootIkSlopeFixup` 控制混出（TaskGetUp.cpp:2550、2613）；无事件默认在动画末尾，清理路径也请求混出（429）。
+- **已核对的 GTA 起身坡面探测不是左右手射线。** `RootSlopeFixupSolver.cpp::RequestProbe`（436）以各探测骨骼世界 XY 向世界 Z 上下扫球，半径默认 0.15 m，锁骨/大腿/小腿分别向上 2/1.5/1 m、向下 3/2/1.5 m；异步等待六组结果，按地图碰撞资格过滤命中（496），上/下半身各取三点构面，两个面的坡度相近才合成法线，否则回退世界 Up（556）。这些是整身坡面采样参数，不能直接拿来作为手掌短距离探测参数，也不能据此承诺逐手贴合台阶。`TaskGetUp.cpp:3443` 读左右手高度用于选择 DropDown 手侧，不是撑地 IK。
+- **手臂动画交接与接触 IK 要分开。** `TaskGetUp.cpp::GetDefaultArmsDuration`（3742）读取 `BlendInDefaultArms` 标签范围，配合 `DefaultArmsBlendInDuration`/`OnEnterWeaponArms` 处理默认/武器手臂动画混合；这不是探地撑手。通用 ArmSolver 支持左右手 `ArmsIk` 允许/阻止标签（ArmIkSolver.cpp:197），但当前快照不含实际起身 MoVE network/clip 数据，不能确认具体起身资源是否另外配置此类处理。
+- **MoVE IK 下游已补核，仍未发现自动撑手探地。** `rage/framework/src/fwanimation/animdirector.cpp:1126` 经 `CPed::InitIkRequest`（Ped.cpp:32784）绑定 `GetIkManager().GetKinematics()`；`rage/suite/src/move/move_ik.h` 的 `mvNodeIk` 继承 `crmtNodeIk`，后者 `Update`（suite/src/crmotiontree/nodeik.cpp:64）调用该 Kinematics 的 Iterate，`rage/base/src/crbody/kinematics.cpp:51/62` 遍历已注册求解器。`ArmIkSolver` 消费 Request/SetAbsoluteTarget/SetRelativeTarget 提供的目标，本身未见世界探测；全 game C++ 的这些入口调用点中未见通用 GetUp 提交撑地目标。Ped.cpp:32024 的另一条 Arm 目标来源是武器左手握持，TaskNMDraggingToSafety.cpp:207/215 是拖拽者双手抓取，均不能据此认定起身撑地。结论限于这条已核对代码链，不能扩大成所有发行版/资产绝无特殊手部处理。
+- **GTA 起身还依赖整体高度与腿部阶段门控，不能简化成只旋转整身。** `TaskGetUp.cpp::FixupClipMatrix`（3944）检查地面和胶囊净空，合法命中后以地面 Z 加 `GroundToRootOffset` 校正动画实体高度（4070、4442）；其注释也明确假定起身资产的 entity matrix 大致在动画 root 上方。`ProcessPreFSM`（1216）设置 `PEDIK_LEGS_USE_ANIM_ALLOW_TAGS`；`IkManager.cpp:2913` 与 `LegSolver.cpp:3459` 消费当前动画的 `LegsIk` 允许标签，未允许时不启用腿部 IK。IMG 中脚已贴地不能证明输入起身姿势的整身高度、骨盆偏移和手部接触正确；后续落地须分别核对原始掌点、脚部 IK 前后骨盆/掌点及手部求解顺序，不能直接扩大手臂修正距离掩盖整体落位错误。
+- 已验证的倒地手部处理位于另一条链：`TaskNMFallDown.cpp:273` 发送 CatchFall，`NmRsCBU_CatchFall.cpp::ArmState::tick`（996）独立探测左右手方向（1077），设置手臂目标、可达距离（939–951）、手腕法线（961、1483）及接触强度衰减（1164）；`NmRsLimbs.cpp:632` 将 IK 结果写入期望关节角。该主动物理控制不属于本次起身需求。
+- **IMG 已落地独立起身全身节点：** `FAnimNode_GetUpFullBodyIK` 与编辑器包装仍位于各模块的 `Character/Ragdoll/Animation`，菜单名 `Get Up Full Body IK`。节点由身体、脚部、左右手各自Float/Curve权重控制，已移除Recovering开关并保留各部位权重平滑；身体权重启用六点探地、整身坡面/高度平滑及PBIK躯干/净空修正，脚部默认关闭以便接外部脚IK；不读取本主题的身体组件/GA/恢复批准/CMC。参数、生命周期、接图、调试及限制统一维护在 [独立起身全身 IK](animation.md#独立起身全身-ik)。GTA 六点整身坡面机制是参照，PBIK 和双手自动接触是 IMG 实现，不能反推 GTA 的起身手部配置。
 
 ## 外部恢复与空中接管
 

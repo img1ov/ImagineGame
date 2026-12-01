@@ -445,6 +445,7 @@ void UIMGCharacterMovementComponent::TickComponent(float DeltaTime, ELevelTick T
 	TickRagdollRemoteInputTimeout();
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	ApplyAutonomousMeshOffset();
+	RagdollMode.DrawDebug(*this);
 }
 
 void UIMGCharacterMovementComponent::TeardownMovementSubsystems(bool bEndingPlay, bool bBroadcastRagdollUpdate)

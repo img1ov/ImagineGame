@@ -22,7 +22,7 @@
 - `snapshot → plan → stage → adapt → verify → commit → cleanup`；提交前放弃候选用 `discard`。
 - 代理以 [job.example.json](tools/physics_asset_migration/job.example.json) 自行生成每次独立作业；默认不允许写入。技术审阅和允许范围来自实际任务，不额外制造用户审批步骤。
 - `mapping.py`负责离线映射/差异；`mcp_client.py`管理会话；`unreal_worker.py`是编辑器内临时脚本桥接，随编辑器退出消失。
-- 支持一对一改名、参考姿势变化及球/盒/普通胶囊的局部旋转和正统一缩放。缺骨合并、反射/非均匀缩放、复杂形状和已有引用的正式PA替换，按具体工程处理，不能跳过边界强行套脚本。
+- 支持一对一改名、参考姿势变化及球/盒/普通胶囊的局部旋转和正统一缩放。缺骨合并、反射/非均匀缩放、复杂形状和已有引用的正式PA替换，按具体工程处理，不能跳过边界强行套脚本。目标比例不同时，先用实际 Mesh 绑定变换、顶点和蒙皮拟合形状；不要把骨长比同时套到半径与长度。原生删体、碰撞索引更新及不自动检出的保存路径见工具细节。
 - 源/目标身份、hash、dirty、数组顺序、材质null例外、PCA编译和阶段记录均由代理检查。原始会话脚本是归档资料，不重新执行历史硬编码路径。
 
 ## 按需查细节
@@ -31,8 +31,8 @@
 | --- | --- |
 | 收集用户资料、全选复制与对照图 | [资料准备](references/physics-asset-migration/input-packet.md) |
 | 作业阶段、备份、落盘、恢复与清理 | [内部流程](references/physics-asset-migration/workflow.md) |
-| 不同骨名/层级/轴向/比例，关节映射公式 | [骨骼与框架映射](references/physics-asset-migration/mapping.md) |
-| MCP、UE Python、原生setter、窗口降级和踩坑 | [工具细节](references/physics-asset-migration/tools.md) |
+| 不同骨名/层级/轴向/比例、实际 Mesh 参考姿势、蒙皮拟合、关节映射公式 | [骨骼与框架映射](references/physics-asset-migration/mapping.md) |
+| MCP、临时脚本桥接、原生删体、属性保护、仅本地保存、句柄清理与窗口降级 | [工具细节](references/physics-asset-migration/tools.md) |
 | 抖动、滑动、三类弹簧与运行验证边界 | [对症诊断](references/physics-asset-migration/diagnostics.md) |
 | 本轮完整参数、用户素材、11份原脚本与验证记录 | [UEFN→Manny实例](references/physics-asset-migration/case-2026-11-25.md) |
 

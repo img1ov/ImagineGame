@@ -83,6 +83,23 @@
 - `TaskVault.cpp::UpdateHandIK` 提交 `AIK_TARGET_WRT_IKHELPER` 和可选 `AIK_USE_FULL_REACH`，没有请求 `AIK_USE_ORIENTATION`。当前 IMG 节点仅修正腕骨位置并保留输入朝向，职责对应“动作生成接触目标，通用手臂求解器消费”。这是局部位置修正参考，不是要求全身 IK 的证据。
 - UE 5.8.4 的 AnimGraph `Two Bone IK` 调用 `AnimationCore::SolveTwoBoneIK`；ControlRig 当前非 Deprecated 的 `Basic IK` 为 `FRigUnit_TwoBoneIKSimplePerItem`，经 `FControlRigMathLibrary::SolveBasicTwoBoneIK` 调用同一 AnimationCore 双骨位置求解。二者的朝向、轴配置、骨长和混合包装不同，不保证最终姿势逐项相同。ControlRig 是组织求解与调试的容器，不能据容器名称推断更高接触精度。
 
+## 独立起身全身 IK
+
+- 运行时 `FAnimNode_GetUpFullBodyIK : FAnimNode_SkeletalControlBase` 与编辑器 `UIMGAnimGraphNode_GetUpFullBodyIK` 的菜单名为 `Get Up Full Body IK`，分别位于 ImagineGame/ImagineEditor 的 `Character/Ragdoll/Animation/AnimNode_GetUpFullBodyIK.h/.cpp` 与 `IMGAnimGraphNode_GetUpFullBodyIK.h/.cpp`；整身探地/紧凑 PBIK 实现在运行时同目录的 `_Grounding.cpp`。PBIK 实现通过前向声明隐藏在 Private，ImagineGame 仅私有依赖 PBIK，并在 uproject 启用 FullBodyIK。旧手部反射类型直接替换，没有兼容壳；节点保持独立，不反查 Ragdoll/Traversal 组件、GA、CMC、阶段或 Montage 身份。
+- **独立输入与干净引脚：** Body、Left Hand、Right Hand 与可选 Feet 各有独立的 Float/Curve 权重（默认 Float=0，`FootAlpha`/`FootAlphaCurveName` 默认 `PinHiddenByDefault` 减少图面杂乱）。各组 `ScaleBiasClamp` 沿用 UE/TraversalHandIK 原生默认（`bInterpResult=false`、`bClampResult=false`），不在构造里强制开启 Alpha 插值，避免引脚污染为 `FInterp(Clamp(...))` 以及对已有曲线造成二次滞后；缺失曲线目标为 0 且不反复 `Reinitialize()`。调用方通常保持基类总 `Alpha=1`，在起身窗口内驱动 Body 与手部权重，外部 FootPlacement 接管脚部时保持 `FootAlpha=0`。
+- **平滑定位（几何/姿势级，而非 Alpha 插值）：**
+  - **身体入场与退场：** `BodyAttachBlendTime`（默认 0.2 s，与 `RagdollRecovery` PoseSnapshot 混出窗同步，防止倒地快照被二次倾斜）控制首次获取有效支撑面或重新获面时从输入姿势到贴坡姿势的 SmoothStep 缓入；首帧获面直接以实际支撑面初始化法线/枢轴高度基准再经 `AttachWeight` 缓入，此后连续地形变化按 `NormalTurnSpeed`（90°/s）与 `BodyHeightInterpSpeed`（12/s）平滑跟随。`BodyDetachBlendTime`（默认 0.25 s）在支撑面丢失或 `BodyAlpha` 阶跃归零（`>=0.05` 骤降）时缓存上帧已施加的旋转/枢轴/抬升增量，平滑淡出回实时动画姿势，退场中途重新获面自动交叉混合。
+  - **枢轴与净空平滑：** 枢轴偏移（相对 `root` 的竖直偏移 `SmoothedPivotOffset`）在 Root 局部高度上指数平滑，跟随 RootMotion 不拖尾；防穿地抬升 `SmoothedClearanceOffset` 采用非对称平滑（上升 2.5 倍响应、下降 1 倍释放，均受 `MaxBodyHeightSpeed` 限速），取消原一帧硬跳。
+  - **四肢接触平滑（沿用 TraversalHandIK 合同）：** `AttachBlendTime`/`DetachBlendTime` 默认 0.1 s、`TargetInterpSpeed` 默认 20，目标在接触表面局部空间指数平滑并承接载体运动；同表面 0.1 s 后沿探测轴限高 60 cm/s，漏探宽限 0.1 s，不合格阻挡立即失效；脱离缓存未加权局部旋转差量恢复至实时动画（若 Float 阶跃归零则按骤降前权重淡出），中断重获平滑交叉混合。超出 `ContactBreakDistance` 仅释放旧接触并允许后续翻滚/二次撑地重新捕获，不再永久 `bBroken` 锁死。
+- **GTA5 对照与整身探地：** 参照本地 GTA5 `ik/solvers/RootSlopeFixupSolver.cpp` 与 `task/Movement/TaskGetUp.cpp`（`ActivateSlopeFixup` 同步 `ragdollFrameBlendDuration` 混入、`BlendOutRootIkSlopeFixup` 站稳混出）：
+  - 六点依次为 `clavicle_l/r`、`thigh_l/r`、`calf_l/r`，按 GTA5 三档深度比例探测（锁骨 1.0×、大腿 0.75×/0.67×、小腿 0.5×，基准上 200 cm / 下 300 cm、球扫半径 15 cm）。内含天花板/头顶遮挡绕过（最多 3 次下移起点），避免室内/桥下把屋顶误当成地面。
+  - 上组锁骨+大腿、下组大腿+小腿各自取最大面积非退化三角形法线与真实均值中心；同时校验两组法线夹角 `<= PlaneAgreementAngle`（10°）与沿合成法线的高度台阶差（`<= Max(35 cm, MaxBodyHeightCorrection * 0.5)`），剔除跨台阶/悬崖的平行双平面误拟合；失效宽限 0.15 s。
+  - 坡角拆分 `MaxSlopePitchAngle`/`MaxSlopeRollAngle`（默认各 43°），在角色水平朝向切平面夹持正切并重建目标法线后用 `FQuat::FindBetweenNormals` 求最短弧旋转，消除斜向坡面的欧拉交叉耦合与多余偏航扭转。净空区分 `BodyClearance`（默认 4 cm）与 `HeadClearance`（默认 10 cm），不再用 15 cm 探针半径抬飞头部。
+  - 站立交接支持可选当前姿势 `SlopeWeightCurve`（1 贴坡、0 直立），否则按 pelvis 到双脚中点高度占参考站立高度的比例在 `StandingFadeStart/End`（0.65～0.95）间 SmoothStep 淡回直立。
+- **紧凑单次 PBIK 与分组消费：** `EnsureSolver` 只把 `pelvis` 到四肢末端、六探针骨及可选 `head` 的最小活动骨架子集（人形约 23 骨）加入 `FPBIKSolver`，并预缓存 `PelvisDescendants` 与 O(1) 肢体归属表，不再把全骨架百余根手指/扭转骨塞入求解器或每帧双份克隆整套 Pose。单次 `Solver.Solve`（默认 16 迭代、禁止拉伸、`PinToInput` 根行为）以解析双骨解预填活动肢体初值保肘膝弯折平面，效应器强度按肢体有效权重线性缩放、`PullChainAlpha = LimbPullChainAlpha * Weight`（默认 0.4），身体/头部净空效应器按 `ClearanceBlendSpeed`（默认 12）平滑增减且跳过禁用肢体上的探针骨（避免 `FootAlpha=0` 时拉扯腿部）。可开关 `bUseFullBodySolver` 做纯刚性贴坡+解析双骨对比；输出仅写回活动子集，手指/扭转骨经 `LocalBlendCSBoneTransforms` 在局部空间自然跟随。
+- **顺序、线程与调试：** 推荐顺序：恢复 Slot/PoseSnapshot 混合 → 本节点 → 外部 FootPlacement（`FootAlpha=0`）。`PreUpdate` 仅在游戏线程解析资源/Socket/表面并执行碰撞查询（专服跳过），Worker 线程只消费纯数值快照；UE 5.8 `FAnimNode_SkeletalControlBase::Update_AnyThread` 为 final，仅覆写 `UpdateInternal`；同一 `AnimationUpdateCounter` 重复求值不重复推进计时器。编辑器 Details 按 `Body`、`Slope Alignment`、`Left Hand`、`Right Hand`、`Feet`、`Limb Contact`、`Full Body Solver`、`Alpha` 分组，带物理单位、逐项编译校验及嵌套 `ScaleBias`/`ScaleBiasClamp` 修改重建。调试统一复用 `IMG.Ragdoll.DebugDraw`（1 显示接触/目标/支撑法线与 Pivot/Clearance 状态，2 追加六点及四肢探针）。
+- 运行验收待用户构建后在 PIE 中核对：恢复快照过渡期无二次倾斜、斜坡前后/侧向/斜向起身、室内头顶遮挡、翻滚后二次撑地、提前中断平滑退场、站稳交接至外部 FootPlacement、LOD 与三端表现。
+
 ## 动画曲线 Modifier 写入边界
 
 - 工程自定义的五个 Animation Modifier（`AddAnimationCurves`、`RemoveAnimationCurves`、`RemoveAnimationNotifiers`、`FootContactCurves`、`Footstep`）统一为一次性，均继承 `UIMGOneShotAnimationModifier`。正常 Apply 后移除源实例及应用记录，保留生成/删除结果；重新生成须重新添加。FootContact/Footstep 的参数或写入失败会提前返回，不安排自动移除。基类 Revert 不修改动画数据，不能用它恢复一次性写入前的内容。

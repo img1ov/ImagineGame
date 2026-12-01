@@ -25,6 +25,10 @@
 	],
 	"Plugins": [
 		{
+			"Name": "FullBodyIK",
+			"Enabled": true
+		},
+		{
 			"Name": "PhysicsControl",
 			"Enabled": true
 		},

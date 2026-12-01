@@ -35,7 +35,7 @@
 | 音频/表现、输入修饰器、重放、系统与 Hotfix | [运行时服务](runtime-services.md) | `Audio`、`Feedback`、`Input`、`Replays`、`System`、`Hotfix` |
 | 角色输入、步态、CMC 预测 | [普通移动](locomotion.md) | `Character/IMGHero*`、`IMGCharacterMovementComponent` |
 | Ragdoll GA/自动起身、三端输入重放/身体平滑、GTA 对照与待做、PA/PCA 基线 | [Ragdoll](ragdoll.md) | `Character/Ragdoll`、CMC、Mannequin/Rigs |
-| PA/PCA 跨工程迁移、资料准备、骨骼映射、批量脚本、抖动/滑动诊断 | [PA/PCA 迁移流程](physics-asset-migration.md) | `.agents/tools/physics_asset_migration/run_job.py` |
+| PA/PCA 跨工程迁移、Mesh 绑定姿势与形状拟合、骨骼映射、MCP/脚本和本地保存、抖动/滑动诊断 | [PA/PCA 迁移流程](physics-asset-migration.md) | `.agents/tools/physics_asset_migration/run_job.py` |
 | Traversal 检测、选片、放置、执行与手部表现 | [Traversal](traversal.md) | `Character/Traversal`（内部 `Execution`、`Animation`） |
 | Traversal 录制、Trace、Rewind、Details | [Traversal 调试](traversal-debugging.md) | `Source/ImagineEditor/*/Character/Traversal` |
 | 第三人称镜头、视点、构图、阻尼 | [镜头](camera.md) | `Camera/IMGCameraMode_ThirdPerson`、`IMGCameraComponent` |

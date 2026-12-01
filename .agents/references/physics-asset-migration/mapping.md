@@ -34,6 +34,10 @@ component = unreal.AnimPoseExtensions.get_bone_pose(pose, bone, unreal.AnimPoseS
 
 这里的WORLD是AnimPose骨架参考姿势空间，采样时没有场景Actor变换；不能称作某个运行角色的实时世界姿势。该API读取的是 **Skeleton存储的参考姿势**。不同Mesh共享Skeleton且导入绑定姿势不同，必须另核对Mesh自己的ReferenceSkeleton或实例参考姿势；不能直接把这个API结果当作任意Mesh的真实bind pose。没有可靠的Mesh参考变换时，计划可以生成，但 `review.reference_pose` 不应通过。
 
+实际 Mesh 的只读取样入口（2026-11-30 已在编辑器验证）：`GeometryScript_AssetUtils.copy_mesh_from_skeletal_mesh` 将指定 LOD 复制到瞬态 DynamicMesh，`GeometryScript_BoneWeights.get_all_bones_info` 返回 Mesh 自身的骨名、父索引和局部/组件空间绑定变换。对应 C++ 为 `Plugins/Runtime/GeometryScripting/Source/GeometryScriptingCore/Public/GeometryScript/{MeshAssetFunctions,MeshBoneWeightFunctions}.h` 的 `CopyMeshFromSkeletalMesh / GetAllBonesInfo`；实现按实际 MeshDescription 或 RenderData 取数，不依赖 Skeleton 资产参考姿势。只采样不调用 CopyMeshToSkeletalMesh，不保存源 Mesh。
+
+Python 返回值要包含函数的 DynamicMesh 返回值：`get_all_bones_info → (mesh,bones)`，`get_all_vertex_positions → (mesh,vector_list,has_gaps)`，`get_vertex_bone_weights → (mesh,weights,valid)`；向量列表通过 `GeometryScript_List.convert_vector_list_to_array` 转数组。材质选区用 `GeometryScript_MeshSelection.select_mesh_elements_by_material_id → (mesh,selection)`，随后 `convert_mesh_selection_to_index_array → (mesh,indices,selection_type)`。这些具体返回形式按本机版本核对；未使用的顶点/gap 与无效蒙皮不能当成有效采样点。
+
 记录单位cm、手性、各骨局部与参考姿势全局变换、scale、源/目标Mesh与Skeleton身份。动画retarget pose、动画首帧、PhysicsAsset当前模拟姿势都不能静默替代bind/reference pose。
 
 通用脚本只接受单位参考scale。普通Actor的非1缩放也要在表现验证中单独记录；它不会因为骨架参考scale全1而自动消失。
@@ -89,6 +93,16 @@ child_basis不是两骨“当前世界旋转之差”的自动同义词。先选
 - 脊柱/骨盆胶囊常横向放置，不一定沿骨X。不能把“下一骨距离倍率”同时套到每个形状的全部尺寸。
 - 形状拟合关注关节周围覆盖、相邻体重叠、自碰撞可启用对、脚掌接触平面、初始脚底高度、网格明显穿出和质心。
 - BodyInstance质量只有 `bOverrideMass=true` 时对应覆盖值。false时实际质量还受几何、密度、MassScale、RaiseMassToPower等影响。尺寸改变后惯性、重心和相对关节力臂会变，即使数字质量相同也不等于动态相同。
+
+### 按实际蒙皮与轮廓重新拟合（2026-11-30 验证）
+
+先按骨骼父链把非物理 twist/手指等骨的权重归到所属物理体，再按归并权重选取局部点云；背包、挂点、武器等独立分支应按实际用途排除。四肢纵轴取相邻解剖关节，长度与半径分别拟合；用中段横截面评估半径，保留关节过渡并检查相邻启用自碰撞体的重叠。躯干可采用横向胶囊，脚盒的底面应参考实际鞋底平面，不能仅按足骨原点定高。左右可统一最终尺寸，位置和旋转仍分别跟随各自绑定姿势。
+
+头发/发髻/配件会把头部点云推高、推后；头部应先按真实材质槽或明确选区提取皮肤，再校准头骨与下颌的覆盖，保留球冠需要的上下空间。不能按某个固定材质槽号通用处理，也不能把头发顶端当头骨边界。本次初版的头部全部权重点拟合确实偏上偏后；改用皮肤选区并根据正侧面复核调整后，用户确认外形可接受，随后确认 PCA 表现可接受。百分位、半径收紧倍率和固定中心仅是当前角色试调，不能直接作为其他角色参数。
+
+形状中心从组件空间经目标骨变换取逆得到局部中心；形状旋转用 `inverse(R_bone) * R_shape_world`，再通过已声明的 `KismetMathLibrary::Quat_Rotator` 转成局部 Rotator。普通胶囊轴为形状局部 Z，`Length` 是圆柱段全长、总高为 `Length+2*Radius`；Box 的 X/Y/Z 为全尺寸。形状独立拟合后，关节仍按上方保持相对角度的公式适配，不用修改限位或增大阻尼补偿形状偏差。
+
+默认保留源物理材质和 null 例外；目标项目若有明确的 BodySetup 材质校验/命中消费要求，可把补齐材质作为目标适配项，记录与源的差异并逐体回读。不能把一次项目要求推广成全部源 null 必须填充。PCA 的 authored 数据比较与显式 Compile、编译状态检查同时进行；名称池可能改变 FName 显示大小写，应按其不区分大小写的语义比较，不能按此理由忽略真实骨名、集合或引用差异。
 
 脚本自动转换只支持球、盒、普通胶囊及正统一缩放。凸包、tapered capsule、level set等保留源几何时可随完整克隆保留；一旦需要旋转/缩放会拒绝自动适配，避免漏改顶点或烘焙数据。
 
