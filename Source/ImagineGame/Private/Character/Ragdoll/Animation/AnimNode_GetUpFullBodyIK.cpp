@@ -141,6 +141,8 @@ void FAnimNode_GetUpFullBodyIK::Reset()
 	{
 		Probe.ResetRuntime();
 	}
+	HeadProbe.ResetRuntime();
+	PelvisProbe.ResetRuntime();
 	SourceMesh.Reset();
 	SourceAnimInstance.Reset();
 	SourceMeshAsset.Reset();
@@ -214,6 +216,10 @@ void FAnimNode_GetUpFullBodyIK::InitializeBoneReferences(const FBoneContainer& R
 		Probe.Bone = GroundProbeBones[Index];
 		InitializeAndValidateBoneRef(Probe.Bone, RequiredBones);
 	}
+	HeadProbe.ResetRuntime();
+	HeadProbe.Bone = HeadBone;
+	PelvisProbe.ResetRuntime();
+	PelvisProbe.Bone = PelvisBone;
 
 	SolverState.Reset();
 	CachedBaseLocals.Reset();
@@ -316,6 +322,10 @@ void FAnimNode_GetUpFullBodyIK::PreUpdate(const UAnimInstance* InAnimInstance)
 			Probe.bHit = false;
 			Probe.bProbed = false;
 		}
+		HeadProbe.bHit = false;
+		HeadProbe.bProbed = false;
+		PelvisProbe.bHit = false;
+		PelvisProbe.bProbed = false;
 		return;
 	}
 
@@ -338,6 +348,10 @@ void FAnimNode_GetUpFullBodyIK::PreUpdate(const UAnimInstance* InAnimInstance)
 			Probe.bHit = false;
 			Probe.bProbed = false;
 		}
+		HeadProbe.bHit = false;
+		HeadProbe.bProbed = false;
+		PelvisProbe.bHit = false;
+		PelvisProbe.bProbed = false;
 	}
 
 	UpdateLimbContact(LeftHandState, *Mesh, LeftHand, LeftPalmSocket, QueryParams, Now, false);
@@ -608,14 +622,22 @@ void FAnimNode_GetUpFullBodyIK::EvaluateRegionAlphas(const FComponentSpacePoseCo
 	}
 }
 
-FVector FAnimNode_GetUpFullBodyIK::InterpolateContactTarget(FLimbState& Limb, const FVector& ContactWorld)
+FVector FAnimNode_GetUpFullBodyIK::InterpolateContactTarget(FLimbState& Limb, const FVector& ContactWorld,
+    FVector& OutSmoothedNormalWorld, float& OutAttachWeight)
 {
 	const FTransform& SurfaceToWorld = Limb.ContactSurfaceToWorld;
 	const FVector TargetLocal = SurfaceToWorld.InverseTransformPosition(Limb.ContactTargetWorld.GetValue());
+	FVector TargetNormalLocal = Limb.Contact.NormalLocal.GetSafeNormal();
+	if (TargetNormalLocal.IsNearlyZero())
+	{
+		TargetNormalLocal = FVector::UpVector;
+	}
+
 	if (!Limb.AttachStartLocal.IsSet())
 	{
 		Limb.AttachStartLocal = SurfaceToWorld.InverseTransformPosition(ContactWorld);
 		Limb.SmoothedTargetLocal = TargetLocal;
+		Limb.SmoothedNormalLocal = TargetNormalLocal;
 		Limb.AttachElapsedTime = 0.f;
 		// First valid evaluation starts at the live pre-IK contact point even when alpha is already 1.
 		Limb.LastPositionUpdateCounter = AnimationUpdateCounter;
@@ -628,23 +650,34 @@ FVector FAnimNode_GetUpFullBodyIK::InterpolateContactTarget(FLimbState& Limb, co
 	if (TargetInterpSpeed <= 0.f)
 	{
 		Limb.SmoothedTargetLocal = TargetLocal;
+		Limb.SmoothedNormalLocal = TargetNormalLocal;
 	}
 	else
 	{
 		// Damp only changes relative to the contacted surface; moving carrier motion applies in full.
 		const float FollowAlpha = 1.f - FMath::Exp(-TargetInterpSpeed * DeltaTime);
 		Limb.SmoothedTargetLocal = FMath::Lerp(Limb.SmoothedTargetLocal, TargetLocal, FollowAlpha);
+		const FQuat NormalDelta = FQuat::FindBetweenNormals(Limb.SmoothedNormalLocal.GetSafeNormal(), TargetNormalLocal);
+		Limb.SmoothedNormalLocal = FQuat::Slerp(FQuat::Identity, NormalDelta, FollowAlpha)
+		                               .RotateVector(Limb.SmoothedNormalLocal)
+		                               .GetSafeNormal();
+		if (Limb.SmoothedNormalLocal.IsNearlyZero())
+		{
+			Limb.SmoothedNormalLocal = TargetNormalLocal;
+		}
 	}
 
-	const float AttachWeight = AttachBlendTime > 0.f
+	OutAttachWeight = AttachBlendTime > 0.f
 	    ? FMath::SmoothStep(0.f, 1.f, Limb.AttachElapsedTime / AttachBlendTime)
 	    : 1.f;
+	OutSmoothedNormalWorld = SurfaceToWorld.TransformVectorNoScale(Limb.SmoothedNormalLocal).GetSafeNormal();
 	return SurfaceToWorld.TransformPosition(
-	    FMath::Lerp(Limb.AttachStartLocal.GetValue(), Limb.SmoothedTargetLocal, AttachWeight));
+	    FMath::Lerp(Limb.AttachStartLocal.GetValue(), Limb.SmoothedTargetLocal, OutAttachWeight));
 }
 
 bool FAnimNode_GetUpFullBodyIK::SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoot, const FTransform& ComponentToWorld,
-    const FVector& Sample, const FVector& ContactPointCS, FTransform& Upper, FTransform& Mid, FTransform& End)
+    const FVector& ReferenceNormalWorld, const FVector& Sample, const FVector& ContactPointCS,
+    FTransform& Upper, FTransform& Mid, FTransform& End)
 {
 	const FVector RootPos = Upper.GetLocation();
 	const FVector JointPos = Mid.GetLocation();
@@ -657,15 +690,34 @@ bool FAnimNode_GetUpFullBodyIK::SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoo
 		return false;
 	}
 
-	const FVector SmoothedWorld = InterpolateContactTarget(Limb, Sample);
+	FVector SmoothedNormalWorld = ReferenceNormalWorld;
+	float AttachWeight = 1.f;
+	const FVector SmoothedWorld = InterpolateContactTarget(Limb, Sample, SmoothedNormalWorld, AttachWeight);
 	if (SmoothedWorld.ContainsNaN() ||
 	    FVector::DistSquared(Sample, SmoothedWorld) >= FMath::Square(MaxHandCorrectionDistance))
 	{
 		return false;
 	}
 
+	// Align hand orientation to local surface slope relative to the body-aligned reference normal (no double-tilt).
+	FQuat TargetEndRotationCS = End.GetRotation();
+	if (!bIsFoot && MaxHandSlopeAngle > 0.f && !ReferenceNormalWorld.IsNearlyZero() && !SmoothedNormalWorld.IsNearlyZero())
+	{
+		const FQuat SlopeDeltaWorld = FQuat::FindBetweenNormals(ReferenceNormalWorld, SmoothedNormalWorld);
+		const double RawAngle = SlopeDeltaWorld.GetAngle();
+		const double MaxAngleRad = FMath::DegreesToRadians(FMath::Clamp(MaxHandSlopeAngle, 0.f, 60.f));
+		const double ClampRatio = RawAngle > UE_DOUBLE_SMALL_NUMBER ? FMath::Min(1.0, MaxAngleRad / RawAngle) : 1.0;
+		const FQuat AppliedDeltaWorld = FQuat::Slerp(FQuat::Identity, SlopeDeltaWorld, ClampRatio * AttachWeight);
+		const FQuat CompRot = ComponentToWorld.GetRotation();
+		const FQuat DeltaCS = (CompRot.Inverse() * AppliedDeltaWorld * CompRot).GetNormalized();
+		TargetEndRotationCS = (DeltaCS * TargetEndRotationCS).GetNormalized();
+	}
+
 	const FVector ContactTargetCS = ComponentToWorld.InverseTransformPosition(SmoothedWorld);
-	const FVector EndTargetCS = EndPos + (ContactTargetCS - ContactPointCS);
+	const FVector ContactOffsetLocal = Limb.ContactOffsetLocal.Get(FVector::ZeroVector);
+	const FVector EndTargetCS = (!bIsFoot && !ContactOffsetLocal.IsNearlyZero())
+	    ? ContactTargetCS - TargetEndRotationCS.RotateVector(ContactOffsetLocal * End.GetScale3D())
+	    : EndPos + (ContactTargetCS - ContactPointCS);
 	const FVector TargetOffset = EndTargetCS - RootPos;
 	if (TargetOffset.ContainsNaN() || TargetOffset.IsNearlyZero())
 	{
@@ -693,6 +745,10 @@ bool FAnimNode_GetUpFullBodyIK::SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoo
 	const float ReachRatio = bIsFoot ? MaxLegReachRatio : MaxArmReachRatio;
 	const FVector Goal = RootPos + TargetOffset.GetClampedToMaxSize((UpperLength + LowerLength) * ReachRatio);
 	AnimationCore::SolveTwoBoneIK(Upper, Mid, End, Pole, Goal, UpperLength, LowerLength, false, 1.0, 1.0);
+	if (!bIsFoot)
+	{
+		End.SetRotation(TargetEndRotationCS);
+	}
 	return Upper.IsValid() && Mid.IsValid() && End.IsValid();
 }
 
@@ -842,7 +898,7 @@ void FAnimNode_GetUpFullBodyIK::UpdateFootOrientationGoal(FLimbState& Limb, cons
 }
 
 void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Working, FLimbState& Limb,
-    const FBoneReference& Bone, bool bIsFoot, float LimbAlpha)
+    const FBoneReference& Bone, bool bIsFoot, float LimbAlpha, const FVector& ReferenceNormalWorld)
 {
 	Limb.PreIKContactWorld.Reset();
 	Limb.GoalSnapshot.Reset();
@@ -854,6 +910,7 @@ void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Worki
 	    !FMath::IsFinite(MaxHandCorrectionDistance) || MaxHandCorrectionDistance <= 0.f ||
 	    !FMath::IsFinite(MaxArmReachRatio) || MaxArmReachRatio <= 0.f || MaxArmReachRatio > 1.f ||
 	    !FMath::IsFinite(MaxLegReachRatio) || MaxLegReachRatio <= 0.f || MaxLegReachRatio > 1.f ||
+	    !FMath::IsFinite(MaxHandSlopeAngle) || MaxHandSlopeAngle < 0.f || MaxHandSlopeAngle > 60.f ||
 	    !FMath::IsFinite(AttachBlendTime) || AttachBlendTime < 0.f ||
 	    !FMath::IsFinite(DetachBlendTime) || DetachBlendTime < 0.f ||
 	    !FMath::IsFinite(TargetInterpSpeed) || TargetInterpSpeed < 0.f)
@@ -905,7 +962,8 @@ void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Worki
 	}
 
 	const bool bHasContact = FAnimWeight::IsRelevant(LimbAlpha) &&
-	    SolveLimbTwoBoneIK(Limb, bIsFoot, ComponentToWorld, SampleWorld, ContactPointCS, UpperCS, MidCS, EndCS);
+	    SolveLimbTwoBoneIK(Limb, bIsFoot, ComponentToWorld, ReferenceNormalWorld, SampleWorld, ContactPointCS,
+	        UpperCS, MidCS, EndCS);
 
 	const FTransform& InputUpperCS = Working.Pose.GetComponentSpaceTransform(UpperIndex);
 	const FTransform& InputMidCS = Working.Pose.GetComponentSpaceTransform(MidIndex);
@@ -964,15 +1022,19 @@ void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Worki
 		return;
 	}
 
-	FQuat FootGoalRotCS = EndCS.GetRotation();
-	float FootRotAlpha = 0.f;
+	float EndRotAlpha = 0.f;
 	if (bIsFoot)
 	{
-		UpdateFootOrientationGoal(Limb, ComponentToWorld, EndCS, FinalBlendWeight, FootGoalRotCS, FootRotAlpha);
-		if (FootRotAlpha > UE_KINDA_SMALL_NUMBER)
+		FQuat FootGoalRotCS = EndCS.GetRotation();
+		UpdateFootOrientationGoal(Limb, ComponentToWorld, EndCS, FinalBlendWeight, FootGoalRotCS, EndRotAlpha);
+		if (EndRotAlpha > UE_KINDA_SMALL_NUMBER)
 		{
-			EndCS.SetRotation(FQuat::Slerp(EndCS.GetRotation(), FootGoalRotCS, FootRotAlpha).GetNormalized());
+			EndCS.SetRotation(FQuat::Slerp(EndCS.GetRotation(), FootGoalRotCS, EndRotAlpha).GetNormalized());
 		}
+	}
+	else if (MaxHandSlopeAngle > 0.f)
+	{
+		EndRotAlpha = FMath::Clamp(FinalBlendWeight, 0.f, 1.f);
 	}
 
 	Limb.GoalSnapshot.UpperIndex = UpperIndex;
@@ -981,8 +1043,7 @@ void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Worki
 	Limb.GoalSnapshot.UpperCS = UpperCS;
 	Limb.GoalSnapshot.MidCS = MidCS;
 	Limb.GoalSnapshot.EndCS = EndCS;
-	Limb.GoalSnapshot.FootGoalRotationCS = FootGoalRotCS;
-	Limb.GoalSnapshot.FootRotationAlpha = FootRotAlpha;
+	Limb.GoalSnapshot.EndRotationAlpha = EndRotAlpha;
 	Limb.GoalSnapshot.EffectiveWeight = FMath::Clamp(FinalBlendWeight, 0.f, 1.f);
 	Limb.GoalSnapshot.bValid = true;
 }
@@ -1019,12 +1080,18 @@ void FAnimNode_GetUpFullBodyIK::EvaluateSkeletalControl_AnyThread(
 	Working.Curve = Output.Curve;
 
 	float BodySolveWeight = 0.f;
-	AlignBodyToSlope(Output, Working, BodySolveWeight);
+	FQuat AppliedBodyRotation = FQuat::Identity;
+	AlignBodyToSlope(Output, Working, BodySolveWeight, AppliedBodyRotation);
 
-	EvaluateLimbIK(Working, LeftHandState, LeftHand, false, LeftHandState.EffectiveAlpha);
-	EvaluateLimbIK(Working, RightHandState, RightHand, false, RightHandState.EffectiveAlpha);
-	EvaluateLimbIK(Working, LeftFootState, LeftFoot, true, FootAlphaState.EffectiveAlpha);
-	EvaluateLimbIK(Working, RightFootState, RightFoot, true, FootAlphaState.EffectiveAlpha);
+	const FVector UpWorld = -TraceDirection.GetSafeNormal();
+	const FVector BodyAlignedUpWorld = UpWorld.IsNearlyZero()
+	    ? FVector::UpVector
+	    : AppliedBodyRotation.RotateVector(UpWorld).GetSafeNormal();
+
+	EvaluateLimbIK(Working, LeftHandState, LeftHand, false, LeftHandState.EffectiveAlpha, BodyAlignedUpWorld);
+	EvaluateLimbIK(Working, RightHandState, RightHand, false, RightHandState.EffectiveAlpha, BodyAlignedUpWorld);
+	EvaluateLimbIK(Working, LeftFootState, LeftFoot, true, FootAlphaState.EffectiveAlpha, BodyAlignedUpWorld);
+	EvaluateLimbIK(Working, RightFootState, RightFoot, true, FootAlphaState.EffectiveAlpha, BodyAlignedUpWorld);
 
 	SolveFullBody(Output, Working, BodySolveWeight, OutBoneTransforms);
 

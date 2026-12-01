@@ -29,9 +29,10 @@ const UPrimitiveComponent* FIMGTraversalHandContact::GetContactSurface() const
 bool FIMGTraversalHandContact::UpdateContact(const UWorld& World, const FCollisionQueryParams& QueryParams,
     ECollisionChannel Channel, TConstArrayView<TObjectPtr<UPrimitiveComponent>> Surfaces,
     const FTransform& FrontEdge, const FVector& Palm, float MinNormalZ, FIMGTraversalHandContactSettings InSettings,
-    bool bRefineFrontEdge, FVector& OutTarget, bool& bOutNewContact)
+    bool bRefineFrontEdge, FVector& OutTarget, FVector& OutNormal, bool& bOutNewContact)
 {
 	OutTarget = FVector::ZeroVector;
+	OutNormal = FVector::UpVector;
 	bOutNewContact = false;
 	if (!IsInGameThread())
 	{
@@ -124,17 +125,24 @@ bool FIMGTraversalHandContact::UpdateContact(const UWorld& World, const FCollisi
 		}
 		if (FVector::DistSquared(Candidate, Palm) < FMath::Square(InSettings.MaxHandCorrectionDistance))
 		{
-			const FVector LocalCandidate = HitSurface->GetComponentTransform().InverseTransformPosition(Candidate);
-			if (!LocalCandidate.ContainsNaN())
+			const FTransform& SurfaceTransform = HitSurface->GetComponentTransform();
+			const FVector LocalCandidate = SurfaceTransform.InverseTransformPosition(Candidate);
+			const FVector WorldNormal = (!Hit.bStartPenetrating && !Hit.ImpactNormal.ContainsNaN())
+			    ? Hit.ImpactNormal.GetSafeNormal()
+			    : FVector::UpVector;
+			const FVector LocalNormal = SurfaceTransform.InverseTransformVectorNoScale(WorldNormal).GetSafeNormal();
+			if (!LocalCandidate.ContainsNaN() && !LocalNormal.IsNearlyZero())
 			{
 				ContactSurface = Hit.GetComponent();
 				ContactPointLocal = LocalCandidate;
+				ContactNormalLocal = LocalNormal;
 				if (!bSameSurface)
 				{
 					ContactStartTime = Now;
 				}
 				LastValidHitTime = Now;
 				OutTarget = Candidate;
+				OutNormal = WorldNormal;
 				bOutNewContact = !bSameSurface;
 				return true;
 			}
@@ -145,10 +153,17 @@ bool FIMGTraversalHandContact::UpdateContact(const UWorld& World, const FCollisi
 	if (bHasTarget && Now - LastValidHitTime <= ContactMissGracePeriod &&
 	    FVector::DistSquared(PreviousTarget, Palm) < FMath::Square(InSettings.MaxHandCorrectionDistance))
 	{
-		OutTarget = PreviousTarget;
-		return true;
+		const FVector CachedWorldNormal =
+		    PreviousSurface->GetComponentTransform().TransformVectorNoScale(ContactNormalLocal).GetSafeNormal();
+		if (CachedWorldNormal.Z >= MinNormalZ)
+		{
+			OutTarget = PreviousTarget;
+			OutNormal = CachedWorldNormal;
+			return true;
+		}
 	}
 	ContactSurface.Reset();
+	ContactNormalLocal = FVector::UpVector;
 	ContactStartTime = LastValidHitTime = -1.0;
 	return false;
 }

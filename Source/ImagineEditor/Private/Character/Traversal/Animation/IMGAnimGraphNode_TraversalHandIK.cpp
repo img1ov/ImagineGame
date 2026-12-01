@@ -92,6 +92,10 @@ void UIMGAnimGraphNode_TraversalHandIK::ValidateAnimNodeDuringCompilation(USkele
 	{
 		MessageLog.Error(TEXT("@@ Max Arm Reach Ratio must be finite, greater than zero, and at most one."), this);
 	}
+	if (!FMath::IsFinite(Node.MaxHandSlopeAngle) || Node.MaxHandSlopeAngle < 0.f || Node.MaxHandSlopeAngle > 60.f)
+	{
+		MessageLog.Error(TEXT("@@ Max Hand Slope Angle must be finite and between 0 and 60 degrees."), this);
+	}
 }
 
 void UIMGAnimGraphNode_TraversalHandIK::CustomizePinData(UEdGraphPin* Pin, FName SourcePropertyName,
@@ -170,6 +174,7 @@ void UIMGAnimGraphNode_TraversalHandIK::CustomizeDetails(IDetailLayoutBuilder& D
 void UIMGAnimGraphNode_TraversalHandIK::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	const FName PropertyName = PropertyChangedEvent.Property ? PropertyChangedEvent.Property->GetFName() : NAME_None;
+	const FName MemberName = PropertyChangedEvent.MemberProperty ? PropertyChangedEvent.MemberProperty->GetFName() : NAME_None;
 	const bool bLeftChanged =
 	    PropertyName == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, LeftAlphaInputType);
 	const bool bRightChanged =
@@ -222,12 +227,19 @@ void UIMGAnimGraphNode_TraversalHandIK::PostEditChangeProperty(FPropertyChangedE
 		ReconstructNode();
 		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(GetBlueprint());
 	}
-	else if (PropertyName == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, LeftAlphaScaleBias) ||
-	    PropertyName == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, RightAlphaScaleBias) ||
-	    PropertyName == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, LeftAlphaScaleBiasClamp) ||
-	    PropertyName == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, RightAlphaScaleBiasClamp))
+	else
 	{
-		ReconstructNode();
+		const auto IsHandModifierProperty = [](FName Name)
+		{
+			return Name == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, LeftAlphaScaleBias) ||
+			    Name == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, RightAlphaScaleBias) ||
+			    Name == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, LeftAlphaScaleBiasClamp) ||
+			    Name == GET_MEMBER_NAME_CHECKED(FIMGAnimNode_TraversalHandIK, RightAlphaScaleBiasClamp);
+		};
+		if (IsHandModifierProperty(PropertyName) || IsHandModifierProperty(MemberName))
+		{
+			ReconstructNode();
+		}
 	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);

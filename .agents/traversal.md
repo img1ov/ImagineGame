@@ -86,6 +86,7 @@
 | `FrontEdgeTraceDistance` | 50 | 前沿横扫长度，同时限制命中点在前沿后的最大深度。 |
 | `FrontEdgeTraceRadius` | 5 | 早段前沿细化的横向球扫半径。 |
 | `MaxArmReachRatio` | 0.98 | 肩腕距离相对上下臂总长的最大比例；不拉伸骨骼。 |
+| `MaxHandSlopeAngle` | 35 | Solver 分类；手腕相对水平面贴合接触斜面法线的最大倾角（°），0 关闭斜面旋转；在接触表面局部空间随 `TargetInterpSpeed` 平滑并按 `AttachBlendTime`/`DetachBlendTime` 缓入缓出，同步补偿掌心 Socket 枢轴偏移。 |
 
 - 编辑器按输入类型切换对应 Pin/Details，只解除变更侧不再使用的连接和绑定；曲线名校验考虑 Pin 默认值、连接及属性绑定，不仅检查结构默认值。距离必须有限且为正，半径允许0，伸臂比例在(0,1]；断开距离小于允许修正距离给 Warning，避免接纳后下一次更新立即断开。
 - 切换逐手 Float/Curve 时，编辑器先选定唯一活动属性，清理该侧其余输入的连接及绑定，再把活动属性的 `ShowPinForProperties[].bShowPin` 置为 true，统一重建一次；之后仍可从原生菜单切换 Pin/属性/绑定。只改 `PinShownByDefault` 不会覆盖旧节点的可选引脚状态（`BlueprintGraph/Private/K2Node.cpp::FOptionalPinManager::RebuildProperty` 恢复旧 bShowPin）。已有 Curve 模式的隐藏 Pin 可用原生菜单 Expose As Pin，或在更新编辑器模块后切回 Float 再选 Curve。

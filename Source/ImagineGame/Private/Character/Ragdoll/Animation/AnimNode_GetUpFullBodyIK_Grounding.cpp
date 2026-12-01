@@ -68,6 +68,67 @@ bool FitSupportPlane(TConstArrayView<FVector> Points, const FVector& Up, FVector
 	    FVector::DotProduct(OutNormal, Up) > UE_KINDA_SMALL_NUMBER;
 }
 
+bool FitLeastSquaresSupportPlane(TConstArrayView<FVector> Points, const FVector& Up, float MaxResidual,
+    FVector& OutPoint, FVector& OutNormal)
+{
+	if (Points.Num() < 3)
+	{
+		return false;
+	}
+	OutPoint = FVector::ZeroVector;
+	for (const FVector& Point : Points)
+	{
+		OutPoint += Point;
+	}
+	OutPoint /= static_cast<double>(Points.Num());
+
+	FVector BasisU, BasisV;
+	Up.FindBestAxisVectors(BasisU, BasisV);
+
+	double Suu = 0.0;
+	double Suv = 0.0;
+	double Svv = 0.0;
+	double Suw = 0.0;
+	double Svw = 0.0;
+	for (const FVector& Point : Points)
+	{
+		const FVector Delta = Point - OutPoint;
+		const double U = FVector::DotProduct(Delta, BasisU);
+		const double V = FVector::DotProduct(Delta, BasisV);
+		const double W = FVector::DotProduct(Delta, Up);
+		Suu += U * U;
+		Suv += U * V;
+		Svv += V * V;
+		Suw += U * W;
+		Svw += V * W;
+	}
+
+	const double Det = Suu * Svv - Suv * Suv;
+	if (!FMath::IsFinite(Det) || Det <= MinPlaneAreaSquared)
+	{
+		return false;
+	}
+
+	const double SlopeU = (Svv * Suw - Suv * Svw) / Det;
+	const double SlopeV = (Suu * Svw - Suv * Suw) / Det;
+	OutNormal = (Up - BasisU * SlopeU - BasisV * SlopeV).GetSafeNormal();
+	if (OutNormal.ContainsNaN() || OutNormal.IsNearlyZero() || FVector::DotProduct(OutNormal, Up) <= UE_KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+
+	// Reject cliff/chasm splits where points deviate wildly from a single continuous ramp or stair profile.
+	for (const FVector& Point : Points)
+	{
+		const double Residual = FMath::Abs(FVector::DotProduct(Point - OutPoint, OutNormal));
+		if (Residual > MaxResidual)
+		{
+			return false;
+		}
+	}
+	return !OutPoint.ContainsNaN();
+}
+
 bool IsDescendantBone(const FBoneContainer& Bones, FCompactPoseBoneIndex BoneIndex, FCompactPoseBoneIndex AncestorIndex)
 {
 	for (; BoneIndex.IsValid(); BoneIndex = Bones.GetParentBoneIndex(BoneIndex))
@@ -211,6 +272,7 @@ bool FAnimNode_GetUpFullBodyIK::AreGroundingSettingsValid() const
 	    IsNonNegative(StandingFadeStart) && FMath::IsFinite(StandingFadeEnd) && StandingFadeEnd <= 1.f &&
 	    StandingFadeEnd > StandingFadeStart + UE_KINDA_SMALL_NUMBER &&
 	    IsNonNegative(MaxLegReachRatio) && MaxLegReachRatio > 0.f && MaxLegReachRatio <= 1.f &&
+	    IsNonNegative(MaxHandSlopeAngle) && MaxHandSlopeAngle <= 60.f &&
 	    IsNonNegative(SpineStiffness) && SpineStiffness <= 1.f &&
 	    IsNonNegative(LimbPullChainAlpha) && LimbPullChainAlpha <= 1.f &&
 	    IsNonNegative(ClearanceBlendSpeed) &&
@@ -236,33 +298,29 @@ void FAnimNode_GetUpFullBodyIK::ProbeGround(const USkeletalMeshComponent& Mesh,
 	const FVector Up = -Down;
 	const float MaxOverheadHeight = MaxBodyHeightCorrection + BodyTraceRadius * 2.f;
 
-	for (int32 Index = 0; Index < 6; ++Index)
+	const auto ProbeSingleBone = [&](FBodyProbe& Probe, float TierUpScale, float TierDownScale)
 	{
-		FBodyProbe& Probe = BodyProbes[Index];
-		if (Probe.Bone.BoneName != GroundProbeBones[Index].BoneName)
-		{
-			Probe = FBodyProbe();
-			Probe.Bone = GroundProbeBones[Index];
-			Grounding.bHasPlane = false;
-		}
 		Probe.bHit = false;
 		Probe.bProbed = false;
-
+		if (Probe.Bone.BoneName.IsNone())
+		{
+			return;
+		}
 		const int32 MeshBoneIndex = Mesh.GetBoneIndex(Probe.Bone.BoneName);
 		if (MeshBoneIndex == INDEX_NONE)
 		{
-			continue;
+			return;
 		}
 		// Bootstrap from the last completed mesh pose; subsequent probes consume raw input-pose samples only.
 		const FVector SampleWorld = Probe.SampleWorld.Get(Mesh.GetBoneTransform(MeshBoneIndex).GetLocation());
 		Probe.SampleWorld.Reset();
 		if (SampleWorld.ContainsNaN())
 		{
-			continue;
+			return;
 		}
 
-		const float TierUp = BodyTraceUpDistance * ProbeUpTierScale[Index];
-		const float TierDown = BodyTraceDownDistance * ProbeDownTierScale[Index];
+		const float TierUp = BodyTraceUpDistance * TierUpScale;
+		const float TierDown = BodyTraceDownDistance * TierDownScale;
 		FHitResult Hit;
 		Probe.bProbed = true;
 		if (ProbeBoneGroundCeilingSafe(*World, Params, TraceChannel.GetValue(), SampleWorld, Up,
@@ -274,16 +332,44 @@ void FAnimNode_GetUpFullBodyIK::ProbeGround(const USkeletalMeshComponent& Mesh,
 			Probe.Normal = Hit.ImpactNormal;
 			Probe.Surface = Hit.GetComponent();
 		}
+	};
+
+	for (int32 Index = 0; Index < 6; ++Index)
+	{
+		FBodyProbe& Probe = BodyProbes[Index];
+		if (Probe.Bone.BoneName != GroundProbeBones[Index].BoneName)
+		{
+			Probe = FBodyProbe();
+			Probe.Bone = GroundProbeBones[Index];
+			Grounding.bHasPlane = false;
+		}
+		ProbeSingleBone(Probe, ProbeUpTierScale[Index], ProbeDownTierScale[Index]);
 	}
+
+	if (HeadProbe.Bone.BoneName != HeadBone.BoneName)
+	{
+		HeadProbe = FBodyProbe();
+		HeadProbe.Bone = HeadBone;
+	}
+	ProbeSingleBone(HeadProbe, 1.0f, 1.0f);
+
+	if (PelvisProbe.Bone.BoneName != PelvisBone.BoneName)
+	{
+		PelvisProbe = FBodyProbe();
+		PelvisProbe.Bone = PelvisBone;
+	}
+	ProbeSingleBone(PelvisProbe, 0.75f, 0.67f);
 
 	TArray<FVector, TInlineAllocator<4>> UpperPoints;
 	TArray<FVector, TInlineAllocator<4>> LowerPoints;
+	TArray<FVector, TInlineAllocator<8>> AllPoints;
 	for (int32 Index = 0; Index < 6; ++Index)
 	{
 		if (!BodyProbes[Index].bHit)
 		{
 			continue;
 		}
+		AllPoints.Add(BodyProbes[Index].Point);
 		if (Index < 4)
 		{
 			UpperPoints.Add(BodyProbes[Index].Point);
@@ -292,6 +378,14 @@ void FAnimNode_GetUpFullBodyIK::ProbeGround(const USkeletalMeshComponent& Mesh,
 		{
 			LowerPoints.Add(BodyProbes[Index].Point);
 		}
+	}
+	if (PelvisProbe.bHit)
+	{
+		AllPoints.Add(PelvisProbe.Point);
+	}
+	if (HeadProbe.bHit)
+	{
+		AllPoints.Add(HeadProbe.Point);
 	}
 
 	FVector UpperPoint, UpperNormal, LowerPoint, LowerNormal;
@@ -318,6 +412,23 @@ void FAnimNode_GetUpFullBodyIK::ProbeGround(const USkeletalMeshComponent& Mesh,
 		}
 	}
 
+	// Tier 2 fallback for stairs, stair-to-floor transitions, and partial ledges: fit a single smooth
+	// least-squares ramp plane across all valid body/pelvis/head ground hits.
+	if (!bValidCombinedPlane && AllPoints.Num() >= 3)
+	{
+		FVector FittedPoint, FittedNormal;
+		const float MaxResidual = FMath::Max(MinPlaneStepDiscrepancy, MaxBodyHeightCorrection * 0.65f);
+		if (FitLeastSquaresSupportPlane(AllPoints, Up, MaxResidual, FittedPoint, FittedNormal) &&
+		    FVector::DotProduct(FittedNormal, Up) >= MinSupportNormalDot)
+		{
+			Grounding.PlanePoint = FittedPoint;
+			Grounding.PlaneNormal = FittedNormal;
+			Grounding.LastPlaneTime = Now;
+			Grounding.bHasPlane = true;
+			bValidCombinedPlane = true;
+		}
+	}
+
 	if (!bValidCombinedPlane && (Grounding.LastPlaneTime < 0.0 || Now - Grounding.LastPlaneTime > PlaneGraceTime))
 	{
 		Grounding.bHasPlane = false;
@@ -332,14 +443,20 @@ void FAnimNode_GetUpFullBodyIK::CaptureBodySamples(FComponentSpacePoseContext& O
 	{
 		return;
 	}
-	for (FBodyProbe& Probe : BodyProbes)
+	const auto CaptureProbeSample = [&](FBodyProbe& Probe)
 	{
 		if (Probe.Bone.IsValidToEvaluate(Bones))
 		{
 			const FVector BoneLocCS = Output.Pose.GetComponentSpaceTransform(Probe.Bone.GetCompactPoseIndex(Bones)).GetLocation();
 			Probe.SampleWorld = ComponentToWorld.TransformPosition(BoneLocCS);
 		}
+	};
+	for (FBodyProbe& Probe : BodyProbes)
+	{
+		CaptureProbeSample(Probe);
 	}
+	CaptureProbeSample(HeadProbe);
+	CaptureProbeSample(PelvisProbe);
 }
 
 bool FAnimNode_GetUpFullBodyIK::EnsureSolver(FComponentSpacePoseContext& Output)
@@ -529,9 +646,10 @@ bool FAnimNode_GetUpFullBodyIK::EnsureSolver(FComponentSpacePoseContext& Output)
 }
 
 void FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
-    float& OutBodySolveWeight)
+    float& OutBodySolveWeight, FQuat& OutAppliedRotation)
 {
 	OutBodySolveWeight = 0.f;
+	OutAppliedRotation = FQuat::Identity;
 
 	const FBoneContainer& Bones = Input.Pose.GetPose().GetBoneContainer();
 	const FTransform& ComponentToWorld = Input.AnimInstanceProxy->GetComponentTransform();
@@ -569,7 +687,20 @@ void FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 
 	const FVector RootWorld = ComponentToWorld.TransformPosition(Input.Pose.GetComponentSpaceTransform(FCompactPoseBoneIndex(0)).GetLocation());
 	const bool bAlphaRelevant = FAnimWeight::IsRelevant(BodyAlphaState.EffectiveAlpha);
-	const bool bWantsAlignment = bAlphaRelevant && Grounding.bHasPlane;
+	bool bHasAnyProbeHit = HeadProbe.bHit || PelvisProbe.bHit;
+	if (!bHasAnyProbeHit)
+	{
+		for (const FBodyProbe& Probe : BodyProbes)
+		{
+			if (Probe.bHit)
+			{
+				bHasAnyProbeHit = true;
+				break;
+			}
+		}
+	}
+	// Tier 3: even when a full plane cannot be fitted (narrow ledge/cliff), keep anti-clipping clearance active.
+	const bool bWantsAlignment = bAlphaRelevant && (Grounding.bHasPlane || bHasAnyProbeHit);
 
 	FQuat AppliedRotation = FQuat::Identity;
 	float AppliedPivotOffset = 0.f;
@@ -577,23 +708,26 @@ void FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 
 	if (bWantsAlignment)
 	{
-		const double PlaneNormalUp = FMath::Max(0.2, FVector::DotProduct(Grounding.PlaneNormal, Up));
-		const float TargetPivotOffset = FMath::Clamp(
-		    static_cast<float>(FVector::DotProduct(Grounding.PlanePoint - RootWorld, Grounding.PlaneNormal) / PlaneNormalUp),
-		    -MaxBodyHeightCorrection, MaxBodyHeightCorrection);
+		const FVector DesiredPlaneNormal = Grounding.bHasPlane ? Grounding.PlaneNormal : Up;
+		const double PlaneNormalUp = FMath::Max(0.2, FVector::DotProduct(DesiredPlaneNormal, Up));
+		const float TargetPivotOffset = Grounding.bHasPlane
+		    ? FMath::Clamp(
+		          static_cast<float>(FVector::DotProduct(Grounding.PlanePoint - RootWorld, DesiredPlaneNormal) / PlaneNormalUp),
+		          -MaxBodyHeightCorrection, MaxBodyHeightCorrection)
+		    : 0.f;
 
 		const bool bFirstAttach = !Grounding.bWasAligned;
 		if (bFirstAttach)
 		{
 			// Start smoothing from the exact detected ground plane; BodyAttachBlendTime eases the pose into it.
-			Grounding.SmoothedNormal = Grounding.PlaneNormal;
+			Grounding.SmoothedNormal = DesiredPlaneNormal;
 			Grounding.SmoothedPivotOffset = TargetPivotOffset;
 			Grounding.AttachElapsedTime = 0.f;
 			Grounding.bWasAligned = true;
 		}
 		else
 		{
-			const FQuat NormalDelta = FQuat::FindBetweenNormals(Grounding.SmoothedNormal.GetSafeNormal(), Grounding.PlaneNormal);
+			const FQuat NormalDelta = FQuat::FindBetweenNormals(Grounding.SmoothedNormal.GetSafeNormal(), DesiredPlaneNormal);
 			const double DeltaAngle = NormalDelta.GetAngle();
 			const float NormalStepAlpha = NormalTurnSpeed > 0.f && DeltaAngle > UE_DOUBLE_SMALL_NUMBER
 			    ? FMath::Min(1.f, static_cast<float>(FMath::DegreesToRadians(NormalTurnSpeed) * DeltaTime / DeltaAngle))
@@ -626,30 +760,46 @@ void FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 		const FQuat TargetBodyRotation = FQuat::Slerp(FQuat::Identity, FullSlopeRotation, SlopeWeight * EffectiveBodyWeight);
 		const FVector PivotWorld = RootWorld + Up * Grounding.SmoothedPivotOffset;
 
-		// Evaluate body & head ground clearance after slope rotation and damp smoothly (no 1-frame upward snap).
+		// Evaluate body, pelvis & head ground clearance against real probe surfaces (prevents stair-nose clipping).
 		float RequiredClearance = 0.f;
 		if (SlopeWeight > UE_KINDA_SMALL_NUMBER)
 		{
-			for (const FBodyProbe& Probe : BodyProbes)
+			const auto AccumulateBoneClearance = [&](const FBoneReference& BoneRef, const FVector& SurfacePoint,
+			                                         const FVector& SurfaceNormal, float Margin)
 			{
-				if (!Probe.bHit || !Probe.Bone.IsValidToEvaluate(Bones))
+				if (!BoneRef.IsValidToEvaluate(Bones))
 				{
-					continue;
+					return;
 				}
 				const FVector RawWorld = ComponentToWorld.TransformPosition(
-				    Input.Pose.GetComponentSpaceTransform(Probe.Bone.GetCompactPoseIndex(Bones)).GetLocation());
+				    Input.Pose.GetComponentSpaceTransform(BoneRef.GetCompactPoseIndex(Bones)).GetLocation());
 				const FVector RotatedWorld = PivotWorld + TargetBodyRotation.RotateVector(RawWorld - PivotWorld);
-				const double SignedDist = FVector::DotProduct(RotatedWorld - Probe.Point, Probe.Normal);
-				const double NormalDotUp = FMath::Max(0.2, FVector::DotProduct(Probe.Normal, Up));
-				RequiredClearance = FMath::Max(RequiredClearance, static_cast<float>((BodyClearance - SignedDist) / NormalDotUp));
+				const double SignedDist = FVector::DotProduct(RotatedWorld - SurfacePoint, SurfaceNormal);
+				const double NormalDotUp = FMath::Max(0.2, FVector::DotProduct(SurfaceNormal, Up));
+				RequiredClearance = FMath::Max(RequiredClearance, static_cast<float>((Margin - SignedDist) / NormalDotUp));
+			};
+
+			for (const FBodyProbe& Probe : BodyProbes)
+			{
+				if (Probe.bHit)
+				{
+					AccumulateBoneClearance(Probe.Bone, Probe.Point, Probe.Normal, BodyClearance);
+				}
+			}
+			if (PelvisProbe.bHit)
+			{
+				AccumulateBoneClearance(PelvisBone, PelvisProbe.Point, PelvisProbe.Normal, BodyClearance);
 			}
 			if (HeadBone.IsValidToEvaluate(Bones))
 			{
-				const FVector HeadWorld = ComponentToWorld.TransformPosition(
-				    Input.Pose.GetComponentSpaceTransform(HeadBone.GetCompactPoseIndex(Bones)).GetLocation());
-				const FVector RotatedHead = PivotWorld + TargetBodyRotation.RotateVector(HeadWorld - PivotWorld);
-				const double SignedDist = FVector::DotProduct(RotatedHead - Grounding.PlanePoint, Grounding.PlaneNormal);
-				RequiredClearance = FMath::Max(RequiredClearance, static_cast<float>((HeadClearance - SignedDist) / PlaneNormalUp));
+				if (HeadProbe.bHit)
+				{
+					AccumulateBoneClearance(HeadBone, HeadProbe.Point, HeadProbe.Normal, HeadClearance);
+				}
+				else if (Grounding.bHasPlane)
+				{
+					AccumulateBoneClearance(HeadBone, Grounding.PlanePoint, Grounding.PlaneNormal, HeadClearance);
+				}
 			}
 		}
 		const float TargetClearance = FMath::Clamp(RequiredClearance * SlopeWeight, 0.f, MaxBodyHeightCorrection);
@@ -760,6 +910,7 @@ void FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 		OutBodySolveWeight = DetachWeight;
 	}
 
+	OutAppliedRotation = AppliedRotation;
 	const FVector FinalPivotWorld = RootWorld + Up * AppliedPivotOffset;
 	const FVector FinalLiftWorld = Up * AppliedClearanceOffset;
 	const FQuat WorldToCompRot = ComponentToWorld.GetRotation().Inverse();
@@ -800,7 +951,7 @@ void FAnimNode_GetUpFullBodyIK::SetLimbPBIKGoal(FComponentSpacePoseContext& Work
 		EffectorSettings.PositionAlpha = 1.f;
 		EffectorSettings.StrengthAlpha = Limb.GoalSnapshot.EffectiveWeight;
 		EffectorSettings.PullChainAlpha = LimbPullChainAlpha * Limb.GoalSnapshot.EffectiveWeight;
-		EffectorSettings.RotationAlpha = Limb.GoalSnapshot.FootRotationAlpha;
+		EffectorSettings.RotationAlpha = Limb.GoalSnapshot.EndRotationAlpha;
 	}
 
 	SolverState->Solver.SetEffectorGoal(Effector, GoalLocation, GoalRotation, EffectorSettings);
@@ -889,8 +1040,8 @@ void FAnimNode_GetUpFullBodyIK::SolveFullBody(FComponentSpacePoseContext& Input,
 	    : 1.f;
 
 	const auto UpdateClearanceEffector = [&](int32 Effector, const FBoneReference& BoneRef, const FVector& SurfacePoint,
-	                                         const FVector& SurfaceNormal, float Margin, bool bAllowEffector,
-	                                         float& InOutSmoothedRaise)
+	                                         const FVector& SurfaceNormal, float Margin, bool bHasSurface,
+	                                         bool bAllowEffector, float& InOutSmoothedRaise)
 	{
 		if (Effector == INDEX_NONE || !BoneRef.IsValidToEvaluate(Bones))
 		{
@@ -901,7 +1052,7 @@ void FAnimNode_GetUpFullBodyIK::SolveFullBody(FComponentSpacePoseContext& Input,
 		const FVector BoneWorld = ComponentToWorld.TransformPosition(BoneCS.GetLocation());
 
 		float DesiredRaise = 0.f;
-		if (bAllowEffector && Grounding.bHasPlane && Grounding.SlopeWeight > UE_KINDA_SMALL_NUMBER)
+		if (bAllowEffector && bHasSurface && Grounding.SlopeWeight > UE_KINDA_SMALL_NUMBER)
 		{
 			const double PenetrationDepth = Margin - FVector::DotProduct(BoneWorld - SurfacePoint, SurfaceNormal);
 			const double NormalDotUp = FMath::Max(0.2, FVector::DotProduct(SurfaceNormal, Up));
@@ -934,11 +1085,12 @@ void FAnimNode_GetUpFullBodyIK::SolveFullBody(FComponentSpacePoseContext& Input,
 		UpdateClearanceEffector(Probe.Effector, Probe.Bone,
 		    Probe.bHit ? Probe.Point : Grounding.PlanePoint,
 		    Probe.bHit ? Probe.Normal : Grounding.PlaneNormal,
-		    BodyClearance, bAllowProbeEffector, Probe.SmoothedClearanceRaise);
+		    BodyClearance, Probe.bHit || Grounding.bHasPlane, bAllowProbeEffector, Probe.SmoothedClearanceRaise);
 	}
 	UpdateClearanceEffector(SolverState->HeadEffector, HeadBone,
-	    Grounding.PlanePoint, Grounding.PlaneNormal,
-	    HeadClearance, true, Grounding.HeadClearanceRaise);
+	    HeadProbe.bHit ? HeadProbe.Point : Grounding.PlanePoint,
+	    HeadProbe.bHit ? HeadProbe.Normal : Grounding.PlaneNormal,
+	    HeadClearance, HeadProbe.bHit || Grounding.bHasPlane, true, Grounding.HeadClearanceRaise);
 
 	FPBIKSolverSettings SolverSettings;
 	SolverSettings.Iterations = SolverIterations;
@@ -1117,19 +1269,25 @@ void FAnimNode_GetUpFullBodyIK::DrawGroundDebug(FComponentSpacePoseContext& Outp
 {
 #if ENABLE_ANIM_DRAW_DEBUG
 	FAnimInstanceProxy& Proxy = *Output.AnimInstanceProxy;
-	for (const FBodyProbe& Probe : BodyProbes)
+	const auto DrawSingleProbe = [&](const FBodyProbe& Probe, const FColor& HitColor)
 	{
 		if (DebugDrawLevel >= 2 && Probe.bProbed)
 		{
-			Proxy.AnimDrawDebugLine(Probe.Start, Probe.End, Probe.bHit ? FColor::Yellow : FColor::Red);
+			Proxy.AnimDrawDebugLine(Probe.Start, Probe.End, Probe.bHit ? HitColor : FColor::Red);
 		}
 		if (DebugDrawLevel >= 2 && Probe.bHit)
 		{
-			Proxy.AnimDrawDebugSphere(Probe.Point, BodyTraceRadius, 12, FColor::Yellow);
+			Proxy.AnimDrawDebugSphere(Probe.Point, BodyTraceRadius, 12, HitColor);
 			Proxy.AnimDrawDebugDirectionalArrow(Probe.Point, Probe.Point + Probe.Normal * GroundDebugNormalLength,
-			    GroundDebugArrowSize, FColor::Yellow);
+			    GroundDebugArrowSize, HitColor);
 		}
+	};
+	for (const FBodyProbe& Probe : BodyProbes)
+	{
+		DrawSingleProbe(Probe, FColor::Yellow);
 	}
+	DrawSingleProbe(HeadProbe, FColor::Cyan);
+	DrawSingleProbe(PelvisProbe, FColor::Orange);
 	if (Grounding.bHasPlane || Grounding.bDetaching)
 	{
 		Proxy.AnimDrawDebugDirectionalArrow(Grounding.PlanePoint,

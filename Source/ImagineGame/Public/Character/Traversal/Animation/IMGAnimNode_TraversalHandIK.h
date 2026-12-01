@@ -108,6 +108,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Solver", meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
 	float MaxArmReachRatio = 0.98f;
 
+	/** Maximum wrist tilt applied to align the palm to a sloped contact surface, in degrees. Zero disables wrist slope alignment. */
+	UPROPERTY(EditAnywhere, Category = "Solver", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
+	float MaxHandSlopeAngle = 35.f;
+
 	virtual void Initialize_AnyThread(const FAnimationInitializeContext& Context) override;
 	virtual bool HasPreUpdate() const override { return true; }
 	virtual void PreUpdate(const UAnimInstance* InAnimInstance) override;
@@ -138,6 +142,7 @@ private:
 			Contact.Reset();
 			PreIKPalmWorld.Reset();
 			PalmTargetWorld.Reset();
+			PalmNormalWorld.Reset();
 			ContactSurfaceToWorld = FTransform::Identity;
 			ResetPositionSmoothing();
 			ResetRecovery();
@@ -156,6 +161,7 @@ private:
 		{
 			AttachStartLocal.Reset();
 			SmoothedTargetLocal = FVector::ZeroVector;
+			SmoothedNormalLocal = FVector::UpVector;
 			AttachElapsedTime = 0.f;
 			LastPositionUpdateCounter = MAX_uint64;
 		}
@@ -164,10 +170,12 @@ private:
 		TOptional<FVector> PalmOffsetLocal;
 		TOptional<FVector> PreIKPalmWorld;
 		TOptional<FVector> PalmTargetWorld;
+		TOptional<FVector> PalmNormalWorld;
 		// Value snapshot from the actual contacted surface; evaluation never reads the component.
 		FTransform ContactSurfaceToWorld = FTransform::Identity;
 		TOptional<FVector> AttachStartLocal;
 		FVector SmoothedTargetLocal = FVector::ZeroVector;
+		FVector SmoothedNormalLocal = FVector::UpVector;
 		float AttachElapsedTime = 0.f;
 		uint64 LastPositionUpdateCounter = MAX_uint64;
 		// Unweighted local rotation deltas preserve current animation and bone lengths during recovery.
@@ -191,7 +199,8 @@ private:
 	FIMGTraversalHandContactSettings MakeContactSettings() const;
 	float EvaluateHandAlpha(const FComponentSpacePoseContext& Output, FHandState& Hand, EAnimAlphaInputType InputType,
 	    float InputAlpha, FName CurveName, const FInputScaleBias& ScaleBias, FInputScaleBiasClamp& ScaleBiasClamp);
-	FVector InterpolatePalmTarget(FHandState& Hand, const FVector& PalmWorld);
+	FVector InterpolatePalmTarget(FHandState& Hand, const FVector& PalmWorld, FVector& OutSmoothedNormalWorld,
+	    float& OutAttachWeight);
 	bool SolveArmTwoBoneIK(FHandState& Hand, const FTransform& ComponentToWorld, const FVector& Sample,
 	    const FVector& Palm, FTransform& Shoulder, FTransform& Elbow, FTransform& Wrist);
 	bool ApplyDetachRecovery(FHandState& Hand, bool bHasContact, const FTransform& InputShoulderLocal,

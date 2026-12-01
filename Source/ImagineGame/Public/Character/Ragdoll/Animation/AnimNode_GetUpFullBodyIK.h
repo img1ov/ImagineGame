@@ -48,38 +48,42 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Body", meta = (PinShownByDefault, ClampMin = "0", ClampMax = "1"))
 	float BodyAlpha = 0.f;
 
-	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Body", AdvancedDisplay, meta = (NeverAsPin))
 	FInputScaleBias BodyAlphaScaleBias;
 
 	/** Curve mode reads the current input pose. A missing curve targets zero. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Body", meta = (PinShownByDefault))
 	FName BodyAlphaCurveName = NAME_None;
 
-	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Body", AdvancedDisplay, meta = (NeverAsPin))
 	FInputScaleBiasClamp BodyAlphaScaleBiasClamp;
-
-	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin))
-	FBoneReference PelvisBone;
-
-	/** Optional head bone used for anti-clipping clearance on slopes. */
-	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin))
-	FBoneReference HeadBone;
-
-	/** Exactly six probe bones in GTA5 order: left/right clavicle, left/right thigh, left/right calf. */
-	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin))
-	TArray<FBoneReference> GroundProbeBones;
 
 	/** Optional current-pose curve controlling slope alignment (1 = lie on slope, 0 = upright standing). None uses automatic pelvis-to-feet height fade. */
 	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin))
 	FName SlopeWeightCurve = NAME_None;
 
 	/** Normalized pelvis-to-feet height ratio where automatic slope alignment begins fading back to upright. */
-	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, Category = "Body", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
 	float StandingFadeStart = 0.65f;
 
 	/** Normalized pelvis-to-feet height ratio where automatic slope alignment finishes returning upright. */
-	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, Category = "Body", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
 	float StandingFadeEnd = 0.95f;
+
+	// -------------------------------------------------------------------------
+	// Skeleton Mapping (Set once per skeleton)
+	// -------------------------------------------------------------------------
+
+	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
+	FBoneReference PelvisBone;
+
+	/** Optional head bone used for dedicated ground probing and anti-clipping clearance on slopes/stairs. */
+	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
+	FBoneReference HeadBone;
+
+	/** Exactly six probe bones in GTA5 order: left/right clavicle, left/right thigh, left/right calf. */
+	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
+	TArray<FBoneReference> GroundProbeBones;
 
 	// -------------------------------------------------------------------------
 	// Slope Alignment & Smoothing (GTA5 RootSlopeFixup + Geometric Blending)
@@ -87,15 +91,15 @@ public:
 
 	/** Maximum forward/backward slope tilt applied to the body, in degrees. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
-	float MaxSlopePitchAngle = 43.f;
+	float MaxSlopePitchAngle = 45.f;
 
 	/** Maximum side-to-side slope tilt applied to the body, in degrees. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
-	float MaxSlopeRollAngle = 43.f;
+	float MaxSlopeRollAngle = 45.f;
 
-	/** Maximum normal angle difference allowed between upper-body and lower-body ground planes, in degrees. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", ClampMax = "45", Units = "deg"))
-	float PlaneAgreementAngle = 10.f;
+	/** Maximum normal angle difference allowed between upper-body and lower-body ground planes before falling back to a least-squares fit, in degrees. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "45", Units = "deg"))
+	float PlaneAgreementAngle = 18.f;
 
 	/** Seconds to ease from the input pose into slope alignment when body grounding activates or acquires ground (syncs with ragdoll snapshot blend-out). Zero attaches immediately. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "s"))
@@ -105,29 +109,29 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "s"))
 	float BodyDetachBlendTime = 0.25f;
 
+	/** Minimum clearance kept between torso/pelvis/limb probe bones and the ground surface (including stair noses), in cm. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
+	float BodyClearance = 8.f;
+
+	/** Minimum clearance kept between the head bone and the ground surface while slope-aligned, in cm. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
+	float HeadClearance = 12.f;
+
 	/** Maximum angular slew rate when the ground normal changes continuously across terrain, in degrees per second. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "deg/s"))
-	float NormalTurnSpeed = 90.f;
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", Units = "deg/s"))
+	float NormalTurnSpeed = 120.f;
 
 	/** Exponential follow rate for ground pivot height and clearance relaxation (1/seconds). Higher is faster; zero follows immediately. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0"))
-	float BodyHeightInterpSpeed = 12.f;
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0"))
+	float BodyHeightInterpSpeed = 14.f;
 
 	/** Maximum vertical correction speed for body clearance relaxation, in cm/s. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "1", Units = "cm/s"))
-	float MaxBodyHeightSpeed = 150.f;
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "1", Units = "cm/s"))
+	float MaxBodyHeightSpeed = 200.f;
 
 	/** Maximum vertical offset applied for slope pivot alignment or ground clearance, in cm. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "1", Units = "cm"))
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "1", Units = "cm"))
 	float MaxBodyHeightCorrection = 80.f;
-
-	/** Minimum clearance kept between the six body probe bones and the ground surface while slope-aligned, in cm. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
-	float BodyClearance = 4.f;
-
-	/** Minimum clearance kept between the head bone and the support plane while slope-aligned, in cm. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
-	float HeadClearance = 10.f;
 
 	/** Upper-body (clavicle) probe start distance opposite TraceDirection, in cm. Thighs use 0.75x and calves use 0.5x. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "1", Units = "cm"))
@@ -145,13 +149,6 @@ public:
 	// Left Hand
 	// -------------------------------------------------------------------------
 
-	UPROPERTY(EditAnywhere, Category = "Left Hand", meta = (NeverAsPin, DisplayName = "Left Hand Bone"))
-	FBoneReference LeftHand;
-
-	/** Optional socket attached directly to the left hand bone. */
-	UPROPERTY(EditAnywhere, Category = "Left Hand", meta = (NeverAsPin))
-	FName LeftPalmSocket = NAME_None;
-
 	UPROPERTY(EditAnywhere, Category = "Left Hand", meta = (NeverAsPin, DisplayName = "Left Hand Alpha Input Type", ValidEnumValues = "Float,Curve"))
 	EAnimAlphaInputType LeftAlphaInputType = EAnimAlphaInputType::Float;
 
@@ -159,26 +156,26 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Left Hand", meta = (PinShownByDefault, DisplayName = "Left Hand Alpha", ClampMin = "0", ClampMax = "1"))
 	float LeftAlpha = 0.f;
 
-	UPROPERTY(EditAnywhere, Category = "Left Hand", meta = (NeverAsPin, DisplayName = "Left Hand Alpha Scale Bias"))
-	FInputScaleBias LeftAlphaScaleBias;
-
 	/** Curve mode reads this curve from the current input pose. A missing curve disables this side. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Left Hand", meta = (PinShownByDefault, DisplayName = "Left Hand Alpha Curve Name"))
 	FName LeftAlphaCurveName = NAME_None;
 
-	UPROPERTY(EditAnywhere, Category = "Left Hand", meta = (NeverAsPin, DisplayName = "Left Hand Alpha Scale Bias Clamp"))
+	/** Optional socket attached directly to the left hand bone (recommended for accurate palm contact). */
+	UPROPERTY(EditAnywhere, Category = "Left Hand", meta = (NeverAsPin))
+	FName LeftPalmSocket = NAME_None;
+
+	UPROPERTY(EditAnywhere, Category = "Left Hand", AdvancedDisplay, meta = (NeverAsPin, DisplayName = "Left Hand Bone"))
+	FBoneReference LeftHand;
+
+	UPROPERTY(EditAnywhere, Category = "Left Hand", AdvancedDisplay, meta = (NeverAsPin, DisplayName = "Left Hand Alpha Scale Bias"))
+	FInputScaleBias LeftAlphaScaleBias;
+
+	UPROPERTY(EditAnywhere, Category = "Left Hand", AdvancedDisplay, meta = (NeverAsPin, DisplayName = "Left Hand Alpha Scale Bias Clamp"))
 	FInputScaleBiasClamp LeftAlphaScaleBiasClamp;
 
 	// -------------------------------------------------------------------------
 	// Right Hand
 	// -------------------------------------------------------------------------
-
-	UPROPERTY(EditAnywhere, Category = "Right Hand", meta = (NeverAsPin, DisplayName = "Right Hand Bone"))
-	FBoneReference RightHand;
-
-	/** Optional socket attached directly to the right hand bone. */
-	UPROPERTY(EditAnywhere, Category = "Right Hand", meta = (NeverAsPin))
-	FName RightPalmSocket = NAME_None;
 
 	UPROPERTY(EditAnywhere, Category = "Right Hand", meta = (NeverAsPin, DisplayName = "Right Hand Alpha Input Type", ValidEnumValues = "Float,Curve"))
 	EAnimAlphaInputType RightAlphaInputType = EAnimAlphaInputType::Float;
@@ -187,14 +184,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Right Hand", meta = (PinShownByDefault, DisplayName = "Right Hand Alpha", ClampMin = "0", ClampMax = "1"))
 	float RightAlpha = 0.f;
 
-	UPROPERTY(EditAnywhere, Category = "Right Hand", meta = (NeverAsPin, DisplayName = "Right Hand Alpha Scale Bias"))
-	FInputScaleBias RightAlphaScaleBias;
-
 	/** Curve mode reads this curve from the current input pose. A missing curve disables this side. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Right Hand", meta = (PinShownByDefault, DisplayName = "Right Hand Alpha Curve Name"))
 	FName RightAlphaCurveName = NAME_None;
 
-	UPROPERTY(EditAnywhere, Category = "Right Hand", meta = (NeverAsPin, DisplayName = "Right Hand Alpha Scale Bias Clamp"))
+	/** Optional socket attached directly to the right hand bone (recommended for accurate palm contact). */
+	UPROPERTY(EditAnywhere, Category = "Right Hand", meta = (NeverAsPin))
+	FName RightPalmSocket = NAME_None;
+
+	UPROPERTY(EditAnywhere, Category = "Right Hand", AdvancedDisplay, meta = (NeverAsPin, DisplayName = "Right Hand Bone"))
+	FBoneReference RightHand;
+
+	UPROPERTY(EditAnywhere, Category = "Right Hand", AdvancedDisplay, meta = (NeverAsPin, DisplayName = "Right Hand Alpha Scale Bias"))
+	FInputScaleBias RightAlphaScaleBias;
+
+	UPROPERTY(EditAnywhere, Category = "Right Hand", AdvancedDisplay, meta = (NeverAsPin, DisplayName = "Right Hand Alpha Scale Bias Clamp"))
 	FInputScaleBiasClamp RightAlphaScaleBiasClamp;
 
 	// -------------------------------------------------------------------------
@@ -208,28 +212,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feet", meta = (PinHiddenByDefault, ClampMin = "0", ClampMax = "1"))
 	float FootAlpha = 0.f;
 
-	UPROPERTY(EditAnywhere, Category = "Feet", meta = (NeverAsPin))
-	FInputScaleBias FootAlphaScaleBias;
-
 	/** Curve mode reads this curve from the current input pose. A missing curve disables foot IK. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feet", meta = (PinHiddenByDefault))
 	FName FootAlphaCurveName = NAME_None;
 
-	UPROPERTY(EditAnywhere, Category = "Feet", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin))
+	FInputScaleBias FootAlphaScaleBias;
+
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin))
 	FInputScaleBiasClamp FootAlphaScaleBiasClamp;
 
-	UPROPERTY(EditAnywhere, Category = "Feet", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin))
 	FBoneReference LeftFoot;
 
-	UPROPERTY(EditAnywhere, Category = "Feet", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin))
 	FBoneReference RightFoot;
 
 	/** Optional sole socket attached directly to LeftFoot. None derives sole offset from the reference pose. */
-	UPROPERTY(EditAnywhere, Category = "Feet", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin))
 	FName LeftSoleSocket = NAME_None;
 
 	/** Optional sole socket attached directly to RightFoot. None derives sole offset from the reference pose. */
-	UPROPERTY(EditAnywhere, Category = "Feet", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin))
 	FName RightSoleSocket = NAME_None;
 
 	// -------------------------------------------------------------------------
@@ -248,39 +252,39 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0"))
 	float TargetInterpSpeed = 20.f;
 
-	/** Limb sweep starts this far opposite TraceDirection from each pre-IK contact point, in cm. */
+	/** Maximum 3D distance from the pre-IK contact point to an accepted surface target, in cm. */
 	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
-	float TraceUpDistance = 30.f;
+	float MaxHandCorrectionDistance = 30.f;
+
+	/** Release a tracked contact if its cached target drifts farther from the pre-IK contact point, in cm. Keep at least MaxHandCorrectionDistance. */
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
+	float ContactBreakDistance = 55.f;
+
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin))
+	TEnumAsByte<ECollisionChannel> TraceChannel = ECC_Visibility;
+
+	/** Limb sweep starts this far opposite TraceDirection from each pre-IK contact point, in cm. */
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
+	float TraceUpDistance = 35.f;
 
 	/** Limb sweep ends this far along TraceDirection from each pre-IK contact point, in cm. */
-	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
-	float TraceDownDistance = 30.f;
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
+	float TraceDownDistance = 35.f;
 
 	/** Sphere sweep radius for hand/foot probes, in cm. Zero performs a line trace. */
 	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
 	float VerticalTraceRadius = 7.5f;
 
 	/** World-space probe direction; normalized at runtime. */
-	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin))
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin))
 	FVector TraceDirection = FVector::DownVector;
 
-	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin))
-	TEnumAsByte<ECollisionChannel> TraceChannel = ECC_Visibility;
-
 	/** Minimum dot product between support surface normal and -TraceDirection. */
-	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
 	float MinSupportNormalDot = 0.5f;
 
 	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin))
 	bool bTraceComplex = false;
-
-	/** Maximum 3D distance from the pre-IK contact point to an accepted surface target, in cm. */
-	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
-	float MaxHandCorrectionDistance = 25.f;
-
-	/** Release a tracked contact if its cached target drifts farther from the pre-IK contact point, in cm. Keep at least MaxHandCorrectionDistance. */
-	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
-	float ContactBreakDistance = 50.f;
 
 	// -------------------------------------------------------------------------
 	// Full Body Solver
@@ -290,27 +294,31 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin))
 	bool bUseFullBodySolver = true;
 
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "1", ClampMax = "64"))
-	int32 SolverIterations = 16;
+	/** Maximum wrist tilt applied to align a planted hand to a sloped contact surface relative to the body-aligned pose, in degrees. Zero disables wrist slope alignment. */
+	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
+	float MaxHandSlopeAngle = 35.f;
 
 	/** Spine rotation stiffness in PBIK (0 = flexible, 1 = rigid). */
 	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "0", ClampMax = "1"))
-	float SpineStiffness = 0.65f;
+	float SpineStiffness = 0.6f;
 
 	/** How strongly hand/foot effectors pull upstream spine and clavicle chains in PBIK. */
 	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "0", ClampMax = "1"))
-	float LimbPullChainAlpha = 0.4f;
+	float LimbPullChainAlpha = 0.45f;
 
 	/** Exponential ramp rate for PBIK body/head clearance effectors (1/seconds). Prevents single-frame torso pops. */
 	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "0"))
 	float ClearanceBlendSpeed = 12.f;
 
+	UPROPERTY(EditAnywhere, Category = "Full Body Solver", AdvancedDisplay, meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "1", ClampMax = "64"))
+	int32 SolverIterations = 16;
+
 	/** Maximum shoulder-to-wrist reach as a fraction of combined arm length. Bones never stretch. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, Category = "Full Body Solver", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
 	float MaxArmReachRatio = 0.98f;
 
 	/** Maximum hip-to-ankle reach as a fraction of combined leg length. Bones never stretch. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, Category = "Full Body Solver", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
 	float MaxLegReachRatio = 1.f;
 
 	bool AreGroundingSettingsValid() const;
@@ -419,9 +427,8 @@ private:
 		FTransform UpperCS = FTransform::Identity;
 		FTransform MidCS = FTransform::Identity;
 		FTransform EndCS = FTransform::Identity;
-		FQuat FootGoalRotationCS = FQuat::Identity;
 		float EffectiveWeight = 0.f;
-		float FootRotationAlpha = 0.f;
+		float EndRotationAlpha = 0.f;
 		bool bValid = false;
 	};
 
@@ -460,6 +467,7 @@ private:
 		{
 			AttachStartLocal.Reset();
 			SmoothedTargetLocal = FVector::ZeroVector;
+			SmoothedNormalLocal = FVector::UpVector;
 			AttachElapsedTime = 0.f;
 			LastPositionUpdateCounter = MAX_uint64;
 		}
@@ -477,6 +485,7 @@ private:
 		FTransform ContactSurfaceToWorld = FTransform::Identity;
 		TOptional<FVector> AttachStartLocal;
 		FVector SmoothedTargetLocal = FVector::ZeroVector;
+		FVector SmoothedNormalLocal = FVector::UpVector;
 		float AttachElapsedTime = 0.f;
 		uint64 LastPositionUpdateCounter = MAX_uint64;
 		// Unweighted local rotation deltas preserve live animation and bone lengths during detach recovery.
@@ -579,15 +588,17 @@ private:
 	void EvaluateRegionAlphas(const FComponentSpacePoseContext& Output);
 	float EvaluateAlpha(const FComponentSpacePoseContext& Output, FAlphaState& State, EAnimAlphaInputType InputType,
 	    float InputAlpha, FName CurveName, const FInputScaleBias& ScaleBias, FInputScaleBiasClamp& ScaleBiasClamp);
-	FVector InterpolateContactTarget(FLimbState& Limb, const FVector& ContactWorld);
-	bool SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoot, const FTransform& ComponentToWorld, const FVector& Sample,
-	    const FVector& ContactPointCS, FTransform& Upper, FTransform& Mid, FTransform& End);
+	FVector InterpolateContactTarget(FLimbState& Limb, const FVector& ContactWorld, FVector& OutSmoothedNormalWorld,
+	    float& OutAttachWeight);
+	bool SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoot, const FTransform& ComponentToWorld,
+	    const FVector& ReferenceNormalWorld, const FVector& Sample, const FVector& ContactPointCS,
+	    FTransform& Upper, FTransform& Mid, FTransform& End);
 	bool ApplyDetachRecovery(FLimbState& Limb, bool bHasContact, float LimbAlpha, const FLimbPose& InputLocal,
 	    FLimbPose& SolvedLocal, float& OutFinalBlendWeight);
 	void UpdateFootOrientationGoal(FLimbState& Limb, const FTransform& ComponentToWorld, const FTransform& FootCS,
 	    float FootWeight, FQuat& OutGoalRotationCS, float& OutRotationAlpha);
 	void EvaluateLimbIK(FComponentSpacePoseContext& Working, FLimbState& Limb, const FBoneReference& Bone,
-	    bool bIsFoot, float LimbAlpha);
+	    bool bIsFoot, float LimbAlpha, const FVector& ReferenceNormalWorld);
 	const TCHAR* DescribeLimbContact(const FLimbState& Limb) const;
 	void DrawLimbDebug(FAnimInstanceProxy& Proxy, const FLimbState& Limb, const TCHAR* Label, const FColor& SideColor) const;
 
@@ -595,7 +606,8 @@ private:
 	void ProbeGround(const USkeletalMeshComponent& Mesh, const FCollisionQueryParams& Params, double Now);
 	void CaptureBodySamples(FComponentSpacePoseContext& Output);
 	bool EnsureSolver(FComponentSpacePoseContext& Output);
-	void AlignBodyToSlope(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working, float& OutBodySolveWeight);
+	void AlignBodyToSlope(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
+	    float& OutBodySolveWeight, FQuat& OutAppliedRotation);
 	void SetLimbPBIKGoal(FComponentSpacePoseContext& Working, const FLimbState& Limb,
 	    const FBoneReference& Bone, int32 Effector);
 	void SolveFullBody(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
@@ -608,6 +620,8 @@ private:
 
 	// Region & grounding state
 	TArray<FBodyProbe> BodyProbes;
+	FBodyProbe HeadProbe;
+	FBodyProbe PelvisProbe;
 	FGroundingState Grounding;
 	FAlphaState BodyAlphaState;
 	FAlphaState FootAlphaState;

@@ -219,6 +219,7 @@ void FIMGAnimNode_TraversalHandIK::PreUpdate(const UAnimInstance* InAnimInstance
 			Hand.PalmSocket = Socket;
 		}
 		Hand.PalmTargetWorld.Reset();
+		Hand.PalmNormalWorld.Reset();
 		if (!Hand.PreIKPalmWorld)
 		{
 			// Do not reinitialize ScaleBiasClamp here: alpha may be 0 and waiting to interpolate up smoothly.
@@ -228,10 +229,11 @@ void FIMGAnimNode_TraversalHandIK::PreUpdate(const UAnimInstance* InAnimInstance
 		const FVector Sample = Hand.PreIKPalmWorld.GetValue();
 		Hand.PreIKPalmWorld.Reset();
 		FVector Target;
+		FVector TargetNormal;
 		bool bNewContact = false;
 		if (!Hand.Contact.UpdateContact(*World, Params, DetectorSettings.TraceChannel, Surfaces, FrontEdge,
 		        Sample, DetectorSettings.HandholdMinNormalZ, MakeContactSettings(), bRefineFrontEdge, Target,
-		        bNewContact))
+		        TargetNormal, bNewContact))
 		{
 			// Preserve the detector's break state, but never keep smoothing an invalid contact.
 			Hand.ResetPositionSmoothing();
@@ -249,6 +251,7 @@ void FIMGAnimNode_TraversalHandIK::PreUpdate(const UAnimInstance* InAnimInstance
 			Hand.ResetPositionSmoothing();
 		}
 		Hand.PalmTargetWorld = Target;
+		Hand.PalmNormalWorld = TargetNormal;
 		Hand.ContactSurfaceToWorld = Surface->GetComponentTransform();
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 		IMGTraversalDebug::HandContact(Character, Sample, Target, Color);
@@ -300,14 +303,23 @@ float FIMGAnimNode_TraversalHandIK::EvaluateHandAlpha(const FComponentSpacePoseC
 	return Hand.EffectiveAlpha;
 }
 
-FVector FIMGAnimNode_TraversalHandIK::InterpolatePalmTarget(FHandState& Hand, const FVector& PalmWorld)
+FVector FIMGAnimNode_TraversalHandIK::InterpolatePalmTarget(FHandState& Hand, const FVector& PalmWorld,
+    FVector& OutSmoothedNormalWorld, float& OutAttachWeight)
 {
 	const FTransform& SurfaceToWorld = Hand.ContactSurfaceToWorld;
 	const FVector TargetLocal = SurfaceToWorld.InverseTransformPosition(Hand.PalmTargetWorld.GetValue());
+	const FVector TargetNormalWorld = Hand.PalmNormalWorld.Get(FVector::UpVector).GetSafeNormal();
+	FVector TargetNormalLocal = SurfaceToWorld.InverseTransformVectorNoScale(TargetNormalWorld).GetSafeNormal();
+	if (TargetNormalLocal.IsNearlyZero())
+	{
+		TargetNormalLocal = FVector::UpVector;
+	}
+
 	if (!Hand.AttachStartLocal)
 	{
 		Hand.AttachStartLocal = SurfaceToWorld.InverseTransformPosition(PalmWorld);
 		Hand.SmoothedTargetLocal = TargetLocal;
+		Hand.SmoothedNormalLocal = TargetNormalLocal;
 		Hand.AttachElapsedTime = 0.f;
 		// The first valid evaluation starts at the input palm, even when alpha is already one.
 		Hand.LastPositionUpdateCounter = AnimationUpdateCounter;
@@ -318,17 +330,27 @@ FVector FIMGAnimNode_TraversalHandIK::InterpolatePalmTarget(FHandState& Hand, co
 	if (TargetInterpSpeed <= 0.f)
 	{
 		Hand.SmoothedTargetLocal = TargetLocal;
+		Hand.SmoothedNormalLocal = TargetNormalLocal;
 	}
 	else
 	{
 		// Only changes relative to the surface are damped; carrier motion is applied in full.
 		const float FollowAlpha = 1.f - FMath::Exp(-TargetInterpSpeed * DeltaTime);
 		Hand.SmoothedTargetLocal = FMath::Lerp(Hand.SmoothedTargetLocal, TargetLocal, FollowAlpha);
+		const FQuat NormalDelta = FQuat::FindBetweenNormals(Hand.SmoothedNormalLocal.GetSafeNormal(), TargetNormalLocal);
+		Hand.SmoothedNormalLocal = FQuat::Slerp(FQuat::Identity, NormalDelta, FollowAlpha)
+		                               .RotateVector(Hand.SmoothedNormalLocal)
+		                               .GetSafeNormal();
+		if (Hand.SmoothedNormalLocal.IsNearlyZero())
+		{
+			Hand.SmoothedNormalLocal = TargetNormalLocal;
+		}
 	}
-	const float AttachWeight = AttachBlendTime > 0.f
+	OutAttachWeight = AttachBlendTime > 0.f
 	    ? FMath::SmoothStep(0.f, 1.f, Hand.AttachElapsedTime / AttachBlendTime) : 1.f;
+	OutSmoothedNormalWorld = SurfaceToWorld.TransformVectorNoScale(Hand.SmoothedNormalLocal).GetSafeNormal();
 	return SurfaceToWorld.TransformPosition(
-	    FMath::Lerp(Hand.AttachStartLocal.GetValue(), Hand.SmoothedTargetLocal, AttachWeight));
+	    FMath::Lerp(Hand.AttachStartLocal.GetValue(), Hand.SmoothedTargetLocal, OutAttachWeight));
 }
 
 bool FIMGAnimNode_TraversalHandIK::SolveArmTwoBoneIK(FHandState& Hand, const FTransform& ComponentToWorld,
@@ -344,14 +366,35 @@ bool FIMGAnimNode_TraversalHandIK::SolveArmTwoBoneIK(FHandState& Hand, const FTr
 	{
 		return false;
 	}
-	const FVector SmoothedPalmWorld = InterpolatePalmTarget(Hand, Sample);
+	FVector SmoothedNormalWorld = FVector::UpVector;
+	float AttachWeight = 1.f;
+	const FVector SmoothedPalmWorld = InterpolatePalmTarget(Hand, Sample, SmoothedNormalWorld, AttachWeight);
 	if (SmoothedPalmWorld.ContainsNaN() ||
 	    FVector::DistSquared(Sample, SmoothedPalmWorld) >= FMath::Square(MaxHandCorrectionDistance))
 	{
 		return false;
 	}
+
+	// Align wrist orientation to the sloped contact surface relative to horizontal Up, clamped to avoid over-twist.
+	FQuat TargetWristRotation = Wrist.GetRotation();
+	if (MaxHandSlopeAngle > 0.f && !SmoothedNormalWorld.IsNearlyZero())
+	{
+		const FQuat SlopeDeltaWorld = FQuat::FindBetweenNormals(FVector::UpVector, SmoothedNormalWorld);
+		const double RawAngle = SlopeDeltaWorld.GetAngle();
+		const double MaxAngleRad = FMath::DegreesToRadians(FMath::Clamp(MaxHandSlopeAngle, 0.f, 60.f));
+		const double ClampRatio = RawAngle > UE_DOUBLE_SMALL_NUMBER ? FMath::Min(1.0, MaxAngleRad / RawAngle) : 1.0;
+		const FQuat AppliedDeltaWorld = FQuat::Slerp(FQuat::Identity, SlopeDeltaWorld, ClampRatio * AttachWeight);
+		const FQuat CompRot = ComponentToWorld.GetRotation();
+		const FQuat DeltaCS = (CompRot.Inverse() * AppliedDeltaWorld * CompRot).GetNormalized();
+		TargetWristRotation = (DeltaCS * TargetWristRotation).GetNormalized();
+	}
+
 	const FVector PalmTarget = ComponentToWorld.InverseTransformPosition(SmoothedPalmWorld);
-	const FVector WristTarget = End + (PalmTarget - Palm);
+	const FVector PalmOffsetLocal = Hand.PalmOffsetLocal.Get(FVector::ZeroVector);
+	const FVector RotatedPalmOffsetCS = TargetWristRotation.RotateVector(PalmOffsetLocal * Wrist.GetScale3D());
+	const FVector WristTarget = PalmOffsetLocal.IsNearlyZero()
+	    ? End + (PalmTarget - Palm)
+	    : PalmTarget - RotatedPalmOffsetCS;
 	const FVector TargetOffset = WristTarget - Root;
 	if (TargetOffset.ContainsNaN() || TargetOffset.IsNearlyZero())
 	{
@@ -376,6 +419,7 @@ bool FIMGAnimNode_TraversalHandIK::SolveArmTwoBoneIK(FHandState& Hand, const FTr
 	const FVector Pole = Root + Bend * (UpperLength + LowerLength);
 	const FVector Goal = Root + TargetOffset.GetClampedToMaxSize((UpperLength + LowerLength) * MaxArmReachRatio);
 	AnimationCore::SolveTwoBoneIK(Shoulder, Elbow, Wrist, Pole, Goal, UpperLength, LowerLength, false, 1.0, 1.0);
+	Wrist.SetRotation(TargetWristRotation);
 	return Shoulder.IsValid() && Elbow.IsValid() && Wrist.IsValid();
 }
 
@@ -444,6 +488,7 @@ void FIMGAnimNode_TraversalHandIK::EvaluateHandIK(FComponentSpacePoseContext& Ou
 	if (!Hand.PalmOffsetLocal || !FAnimWeight::IsRelevant(HandAlpha) ||
 	    !FMath::IsFinite(MaxHandCorrectionDistance) || MaxHandCorrectionDistance <= 0.f ||
 	    !FMath::IsFinite(MaxArmReachRatio) || MaxArmReachRatio <= 0.f || MaxArmReachRatio > 1.f ||
+	    !FMath::IsFinite(MaxHandSlopeAngle) || MaxHandSlopeAngle < 0.f || MaxHandSlopeAngle > 60.f ||
 	    !FMath::IsFinite(AttachBlendTime) || AttachBlendTime < 0.f ||
 	    !FMath::IsFinite(DetachBlendTime) || DetachBlendTime < 0.f ||
 	    !FMath::IsFinite(TargetInterpSpeed) || TargetInterpSpeed < 0.f)

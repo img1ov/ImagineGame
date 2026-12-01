@@ -52,11 +52,12 @@ public:
 	bool UpdateContact(const UWorld& World, const FCollisionQueryParams& QueryParams, ECollisionChannel Channel,
 	    TConstArrayView<TObjectPtr<UPrimitiveComponent>> Surfaces, const FTransform& FrontEdge, const FVector& Palm,
 	    float MinNormalZ, FIMGTraversalHandContactSettings InSettings, bool bRefineFrontEdge, FVector& OutTarget,
-	    bool& bOutNewContact);
+	    FVector& OutNormal, bool& bOutNewContact);
 
 private:
 	TWeakObjectPtr<UPrimitiveComponent> ContactSurface;
 	FVector ContactPointLocal = FVector::ZeroVector;
+	FVector ContactNormalLocal = FVector::UpVector;
 	double ContactStartTime = -1.0;
 	double LastValidHitTime = -1.0;
 	double LastContactUpdateTime = -1.0;

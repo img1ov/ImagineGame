@@ -157,6 +157,7 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::ValidateAnimNodeDuringCompilation(USkele
 	{
 		MessageLog.Error(TEXT("@@ Max Arm Reach Ratio must be finite, greater than zero, and at most one."), this);
 	}
+	ValidateRange(TEXT("Max Hand Slope Angle"), Node.MaxHandSlopeAngle, 0.f, 60.f);
 	if (!FMath::IsFinite(Node.MaxLegReachRatio) || Node.MaxLegReachRatio <= 0.f || Node.MaxLegReachRatio > 1.f)
 	{
 		MessageLog.Error(TEXT("@@ Max Leg Reach Ratio must be finite, greater than zero, and at most one."), this);
@@ -281,14 +282,15 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::CustomizeDetails(IDetailLayoutBuilder& D
 	// Keep property rows native so Persona installs bone selectors and pin/property-binding widgets.
 	int32 SortOrder = 0;
 	DetailBuilder.EditCategory(TEXT("Body")).SetSortOrder(SortOrder++);
-	DetailBuilder.EditCategory(TEXT("Slope Alignment")).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Left Hand")).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Right Hand")).SetSortOrder(SortOrder++);
-	DetailBuilder.EditCategory(TEXT("Feet")).SetSortOrder(SortOrder++);
-	DetailBuilder.EditCategory(TEXT("Limb Contact")).SetSortOrder(SortOrder++);
-	DetailBuilder.EditCategory(TEXT("Full Body Solver")).SetSortOrder(SortOrder++);
-	DetailBuilder.EditCategory(TEXT("Alpha")).SetSortOrder(SortOrder++);
-	DetailBuilder.EditCategory(TEXT("Performance")).SetSortOrder(SortOrder++);
+	DetailBuilder.EditCategory(TEXT("Slope Alignment")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
+	DetailBuilder.EditCategory(TEXT("Limb Contact")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
+	DetailBuilder.EditCategory(TEXT("Full Body Solver")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
+	DetailBuilder.EditCategory(TEXT("Feet")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
+	DetailBuilder.EditCategory(TEXT("Skeleton")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
+	DetailBuilder.EditCategory(TEXT("Alpha")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
+	DetailBuilder.EditCategory(TEXT("Performance")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Functions")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Tag")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
 
