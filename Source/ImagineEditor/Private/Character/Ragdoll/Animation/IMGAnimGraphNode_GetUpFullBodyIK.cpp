@@ -26,10 +26,10 @@ FText UIMGAnimGraphNode_GetUpFullBodyIK::GetControllerDescription() const
 FText UIMGAnimGraphNode_GetUpFullBodyIK::GetTooltipText() const
 {
 	return LOCTEXT("Tooltip",
-	    "Independent get-up slope alignment and full-body IK. Body, Left Hand, Right Hand, and optional Feet have independent Float/Curve weights. "
-	    "Six-point GTA5-style terrain probing aligns the body with smooth geometric attach/detach blending, TraversalHandIK-style surface-local limb contact smoothing, "
-	    "and an optional compact PBIK pass. Keep Base Alpha at 1, place after the recovery pose/slot blend, and leave Foot Alpha at 0 when downstream FootPlacement handles feet. "
-	    "Use IMG.Ragdoll.DebugDraw 1 or 2 to inspect ground planes and limb contacts.");
+	    "Independent get-up slope alignment and local limb contact IK. Body, Left Hand, Right Hand, and optional Feet have independent Float/Curve weights. "
+	    "GTA5-style distance-gated 6-point terrain probing applies steady root-pivot Pitch/Roll slope alignment with monotonic standing fade, "
+	    "paired with TraversalHandIK-style surface-local analytical two-bone limb contact IK. Keep Base Alpha at 1, place after the recovery pose/slot blend, "
+	    "and leave Foot Alpha at 0 when downstream FootPlacement handles feet. Use IMG.Ragdoll.DebugDraw 1 or 2 to inspect ground planes and limb contacts.");
 }
 
 FString UIMGAnimGraphNode_GetUpFullBodyIK::GetNodeCategory() const
@@ -101,15 +101,11 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::ValidateAnimNodeDuringCompilation(USkele
 	}
 	ValidateRange(TEXT("Max Slope Pitch Angle"), Node.MaxSlopePitchAngle, 0.f, 60.f);
 	ValidateRange(TEXT("Max Slope Roll Angle"), Node.MaxSlopeRollAngle, 0.f, 60.f);
+	ValidatePositive(TEXT("Reprobe Distance Threshold"), Node.ReprobeDistanceThreshold, true);
 	ValidateRange(TEXT("Plane Agreement Angle"), Node.PlaneAgreementAngle, 0.f, 45.f);
 	ValidatePositive(TEXT("Body Attach Blend Time"), Node.BodyAttachBlendTime, true);
 	ValidatePositive(TEXT("Body Detach Blend Time"), Node.BodyDetachBlendTime, true);
 	ValidatePositive(TEXT("Normal Turn Speed"), Node.NormalTurnSpeed, true);
-	ValidatePositive(TEXT("Body Height Interp Speed"), Node.BodyHeightInterpSpeed, true);
-	ValidatePositive(TEXT("Max Body Height Speed"), Node.MaxBodyHeightSpeed);
-	ValidatePositive(TEXT("Max Body Height Correction"), Node.MaxBodyHeightCorrection);
-	ValidatePositive(TEXT("Body Clearance"), Node.BodyClearance, true);
-	ValidatePositive(TEXT("Head Clearance"), Node.HeadClearance, true);
 	ValidatePositive(TEXT("Body Trace Up Distance"), Node.BodyTraceUpDistance);
 	ValidatePositive(TEXT("Body Trace Down Distance"), Node.BodyTraceDownDistance);
 	ValidatePositive(TEXT("Body Trace Radius"), Node.BodyTraceRadius, true);
@@ -144,15 +140,6 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::ValidateAnimNodeDuringCompilation(USkele
 	{
 		MessageLog.Warning(TEXT("@@ Contact Break Distance is smaller than Max Hand Correction Distance; runtime clamps it to Max Hand Correction Distance."), this);
 	}
-
-	// Full Body Solver validation
-	if (Node.SolverIterations < 1 || Node.SolverIterations > 64)
-	{
-		MessageLog.Error(TEXT("@@ Solver Iterations must be between 1 and 64."), this);
-	}
-	ValidateRange(TEXT("Spine Stiffness"), Node.SpineStiffness, 0.f, 1.f);
-	ValidateRange(TEXT("Limb Pull Chain Alpha"), Node.LimbPullChainAlpha, 0.f, 1.f);
-	ValidatePositive(TEXT("Clearance Blend Speed"), Node.ClearanceBlendSpeed, true);
 	if (!FMath::IsFinite(Node.MaxArmReachRatio) || Node.MaxArmReachRatio <= 0.f || Node.MaxArmReachRatio > 1.f)
 	{
 		MessageLog.Error(TEXT("@@ Max Arm Reach Ratio must be finite, greater than zero, and at most one."), this);
@@ -222,10 +209,6 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::ValidateAnimNodeDuringCompilation(USkele
 			{
 				ValidateDescendantEffector(Node.GroundProbeBones[ProbeIdx].BoneName, TEXT("Ground Probe"), false);
 			}
-			if (!Node.HeadBone.BoneName.IsNone())
-			{
-				ValidateDescendantEffector(Node.HeadBone.BoneName, TEXT("Head"), false);
-			}
 		}
 	}
 }
@@ -286,7 +269,6 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::CustomizeDetails(IDetailLayoutBuilder& D
 	DetailBuilder.EditCategory(TEXT("Right Hand")).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Slope Alignment")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Limb Contact")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
-	DetailBuilder.EditCategory(TEXT("Full Body Solver")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Feet")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Skeleton")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);
 	DetailBuilder.EditCategory(TEXT("Alpha")).InitiallyCollapsed(true).SetSortOrder(SortOrder++);

@@ -165,6 +165,10 @@ void UIMGCharacterMeshComponent::RebaseFinalizedPose(const FTransform& PreviousC
 	bNeedToFlipSpaceBaseBuffers = true;
 	// Publish coordinates only. The skeletal override dispatches animation events, which were not evaluated here.
 	USkinnedMeshComponent::FinalizeBoneTransform();
+	// Re-sync bone/socket-attached children (e.g. backpacks/weapons) and follower meshes to the rebased pose
+	// so they never spend a frame at OldBoneCS * NewMeshWorld before the next animation tick.
+	UpdateChildTransforms(EUpdateTransformFlags::OnlyUpdateIfUsingSocket);
+	RefreshFollowerComponents();
 	InvalidateCachedBounds();
 	UpdateBounds();
 	MarkRenderTransformDirty();

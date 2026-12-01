@@ -6,7 +6,6 @@
 
 #include "AnimNode_GetUpFullBodyIK.generated.h"
 
-class FGetUpFullBodySolverState;
 class UPrimitiveComponent;
 class USkeletalMesh;
 class USkeletalMeshComponent;
@@ -15,14 +14,13 @@ struct FAnimInstanceProxy;
 struct FCollisionQueryParams;
 
 /**
- * Independent get-up slope alignment and full-body IK node.
+ * Independent get-up slope alignment and local limb contact IK node.
  *
- * Stage A (Body): GTA5-style 6-point terrain plane probing aligns the pelvis hierarchy to slopes
- * with geometric attach/detach/normal/height smoothing and standing handoff.
+ * Stage A (Body): GTA5 CRootSlopeFixupIkSolver-style distance-gated 6-point terrain probing
+ * applies a steady, bounded Pitch/Roll slope rotation around root with smooth attach/detach
+ * blending and monotonic standing fade (no per-frame pelvis height pumping).
  * Stage B (Limbs): TraversalHandIK-style surface-local contact smoothing + analytical two-bone IK
- * with unweighted local rotation detach recovery.
- * Stage C (Full Body): Optional compact PBIK pass coordinating spine, clavicles, limbs, and smooth
- * body/head ground clearance.
+ * with unweighted local rotation detach recovery (never pulls pelvis or spine).
  */
 USTRUCT(BlueprintInternalUseOnly)
 struct IMAGINEGAME_API FAnimNode_GetUpFullBodyIK : public FAnimNode_SkeletalControlBase
@@ -38,13 +36,13 @@ public:
 	}
 
 	// -------------------------------------------------------------------------
-	// Body Region & Skeleton References
+	// Body Region
 	// -------------------------------------------------------------------------
 
 	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin, ValidEnumValues = "Float,Curve"))
 	EAnimAlphaInputType BodyAlphaInputType = EAnimAlphaInputType::Float;
 
-	/** Whole-body slope alignment and spine/clearance weight. Zero disables body grounding. */
+	/** Whole-body slope alignment weight. Zero disables body grounding. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Body", meta = (PinShownByDefault, ClampMin = "0", ClampMax = "1"))
 	float BodyAlpha = 0.f;
 
@@ -58,15 +56,15 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Body", AdvancedDisplay, meta = (NeverAsPin))
 	FInputScaleBiasClamp BodyAlphaScaleBiasClamp;
 
-	/** Optional current-pose curve controlling slope alignment (1 = lie on slope, 0 = upright standing). None uses automatic pelvis-to-feet height fade. */
+	/** Optional current-pose curve controlling slope alignment (1 = lie on slope, 0 = upright standing). None uses monotonic pelvis-to-feet height fade. */
 	UPROPERTY(EditAnywhere, Category = "Body", meta = (NeverAsPin))
 	FName SlopeWeightCurve = NAME_None;
 
-	/** Normalized pelvis-to-feet height ratio where automatic slope alignment begins fading back to upright. */
+	/** Normalized pelvis-to-feet height ratio where automatic monotonic slope alignment begins fading back to upright. */
 	UPROPERTY(EditAnywhere, Category = "Body", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
 	float StandingFadeStart = 0.65f;
 
-	/** Normalized pelvis-to-feet height ratio where automatic slope alignment finishes returning upright. */
+	/** Normalized pelvis-to-feet height ratio where automatic monotonic slope alignment finishes returning upright. */
 	UPROPERTY(EditAnywhere, Category = "Body", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "1"))
 	float StandingFadeEnd = 0.95f;
 
@@ -77,31 +75,35 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
 	FBoneReference PelvisBone;
 
-	/** Optional head bone used for dedicated ground probing and anti-clipping clearance on slopes/stairs. */
-	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
-	FBoneReference HeadBone;
-
 	/** Exactly six probe bones in GTA5 order: left/right clavicle, left/right thigh, left/right calf. */
 	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
 	TArray<FBoneReference> GroundProbeBones;
 
 	// -------------------------------------------------------------------------
-	// Slope Alignment & Smoothing (GTA5 RootSlopeFixup + Geometric Blending)
+	// Slope Alignment & Smoothing (GTA5 CRootSlopeFixupIkSolver)
 	// -------------------------------------------------------------------------
 
-	/** Maximum forward/backward slope tilt applied to the body, in degrees. */
+	/** Maximum forward/backward slope tilt applied to the body, in degrees (GTA5 default: 43 deg). */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
-	float MaxSlopePitchAngle = 45.f;
+	float MaxSlopePitchAngle = 43.f;
 
-	/** Maximum side-to-side slope tilt applied to the body, in degrees. */
+	/** Maximum side-to-side slope tilt applied to the body, in degrees (GTA5 default: 43 deg). */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
-	float MaxSlopeRollAngle = 45.f;
+	float MaxSlopeRollAngle = 43.f;
 
-	/** Maximum normal angle difference allowed between upper-body and lower-body ground planes before falling back to a least-squares fit, in degrees. */
+	/** Minimum root world displacement required before re-probing the 6 body ground points (GTA5 default: 25 cm). Zero probes every frame. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
+	float ReprobeDistanceThreshold = 25.f;
+
+	/** Maximum normal angle difference allowed between upper-body and lower-body ground planes, in degrees. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "45", Units = "deg"))
-	float PlaneAgreementAngle = 18.f;
+	float PlaneAgreementAngle = 15.f;
 
-	/** Seconds to ease from the input pose into slope alignment when body grounding activates or acquires ground (syncs with ragdoll snapshot blend-out). Zero attaches immediately. */
+	/** When upper and lower planes disagree (e.g. stairs), fit a single least-squares ramp plane across the distance-gated 6-point hits instead of falling back to world Up. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin))
+	bool bAllowLeastSquaresFallback = true;
+
+	/** Seconds to ease from the input pose into slope alignment when body grounding activates (syncs with ragdoll snapshot blend-out). Zero attaches immediately. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "s"))
 	float BodyAttachBlendTime = 0.2f;
 
@@ -109,29 +111,9 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "s"))
 	float BodyDetachBlendTime = 0.25f;
 
-	/** Minimum clearance kept between torso/pelvis/limb probe bones and the ground surface (including stair noses), in cm. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
-	float BodyClearance = 8.f;
-
-	/** Minimum clearance kept between the head bone and the ground surface while slope-aligned, in cm. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", Units = "cm"))
-	float HeadClearance = 12.f;
-
-	/** Maximum angular slew rate when the ground normal changes continuously across terrain, in degrees per second. */
+	/** Maximum angular slew rate when the locked ground normal updates after root movement, in degrees per second. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", Units = "deg/s"))
-	float NormalTurnSpeed = 120.f;
-
-	/** Exponential follow rate for ground pivot height and clearance relaxation (1/seconds). Higher is faster; zero follows immediately. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0"))
-	float BodyHeightInterpSpeed = 14.f;
-
-	/** Maximum vertical correction speed for body clearance relaxation, in cm/s. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "1", Units = "cm/s"))
-	float MaxBodyHeightSpeed = 200.f;
-
-	/** Maximum vertical offset applied for slope pivot alignment or ground clearance, in cm. */
-	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "1", Units = "cm"))
-	float MaxBodyHeightCorrection = 80.f;
+	float NormalTurnSpeed = 60.f;
 
 	/** Upper-body (clavicle) probe start distance opposite TraceDirection, in cm. Thighs use 0.75x and calves use 0.5x. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "1", Units = "cm"))
@@ -237,7 +219,7 @@ public:
 	FName RightSoleSocket = NAME_None;
 
 	// -------------------------------------------------------------------------
-	// Limb Contact & Smoothing (TraversalHandIK Pattern)
+	// Limb Contact & Analytical Two-Bone IK (TraversalHandIK Pattern)
 	// -------------------------------------------------------------------------
 
 	/** Seconds to ease from the current pre-IK contact point into a newly acquired surface contact. Zero attaches immediately. */
@@ -259,6 +241,10 @@ public:
 	/** Release a tracked contact if its cached target drifts farther from the pre-IK contact point, in cm. Keep at least MaxHandCorrectionDistance. */
 	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
 	float ContactBreakDistance = 55.f;
+
+	/** Maximum wrist tilt applied to align a planted hand to a sloped contact surface relative to the body-aligned pose, in degrees. Zero disables wrist slope alignment. */
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
+	float MaxHandSlopeAngle = 35.f;
 
 	UPROPERTY(EditAnywhere, Category = "Limb Contact", meta = (NeverAsPin))
 	TEnumAsByte<ECollisionChannel> TraceChannel = ECC_Visibility;
@@ -286,39 +272,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin))
 	bool bTraceComplex = false;
 
-	// -------------------------------------------------------------------------
-	// Full Body Solver
-	// -------------------------------------------------------------------------
-
-	/** When enabled, runs a compact PBIK pass (pelvis, spine, clavicles, limbs, head) after rigid slope alignment and analytical limb placement. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin))
-	bool bUseFullBodySolver = true;
-
-	/** Maximum wrist tilt applied to align a planted hand to a sloped contact surface relative to the body-aligned pose, in degrees. Zero disables wrist slope alignment. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, ClampMin = "0", ClampMax = "60", Units = "deg"))
-	float MaxHandSlopeAngle = 35.f;
-
-	/** Spine rotation stiffness in PBIK (0 = flexible, 1 = rigid). */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "0", ClampMax = "1"))
-	float SpineStiffness = 0.6f;
-
-	/** How strongly hand/foot effectors pull upstream spine and clavicle chains in PBIK. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "0", ClampMax = "1"))
-	float LimbPullChainAlpha = 0.45f;
-
-	/** Exponential ramp rate for PBIK body/head clearance effectors (1/seconds). Prevents single-frame torso pops. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "0"))
-	float ClearanceBlendSpeed = 12.f;
-
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", AdvancedDisplay, meta = (NeverAsPin, EditCondition = "bUseFullBodySolver", ClampMin = "1", ClampMax = "64"))
-	int32 SolverIterations = 16;
-
 	/** Maximum shoulder-to-wrist reach as a fraction of combined arm length. Bones never stretch. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
 	float MaxArmReachRatio = 0.98f;
 
 	/** Maximum hip-to-ankle reach as a fraction of combined leg length. Bones never stretch. */
-	UPROPERTY(EditAnywhere, Category = "Full Body Solver", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, Category = "Limb Contact", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", ClampMax = "1"))
 	float MaxLegReachRatio = 1.f;
 
 	bool AreGroundingSettingsValid() const;
@@ -336,15 +295,6 @@ protected:
 	    FComponentSpacePoseContext& Output, TArray<FBoneTransform>& OutBoneTransforms) override;
 
 private:
-	enum class ELimbSlot : uint8
-	{
-		None = 0,
-		LeftHand,
-		RightHand,
-		LeftFoot,
-		RightFoot
-	};
-
 	struct FContactSettings
 	{
 		float TraceUp = 0.f;
@@ -427,8 +377,6 @@ private:
 		FTransform UpperCS = FTransform::Identity;
 		FTransform MidCS = FTransform::Identity;
 		FTransform EndCS = FTransform::Identity;
-		float EffectiveWeight = 0.f;
-		float EndRotationAlpha = 0.f;
 		bool bValid = false;
 	};
 
@@ -512,8 +460,6 @@ private:
 			Normal = FVector::UpVector;
 			Start = FVector::ZeroVector;
 			End = FVector::ZeroVector;
-			Surface.Reset();
-			SmoothedClearanceRaise = 0.f;
 			bProbed = false;
 			bHit = false;
 		}
@@ -524,9 +470,6 @@ private:
 		FVector Normal = FVector::UpVector;
 		FVector Start = FVector::ZeroVector;
 		FVector End = FVector::ZeroVector;
-		TWeakObjectPtr<UPrimitiveComponent> Surface;
-		float SmoothedClearanceRaise = 0.f;
-		int32 Effector = INDEX_NONE;
 		bool bProbed = false;
 		bool bHit = false;
 	};
@@ -544,6 +487,7 @@ private:
 		{
 			bWasAligned = false;
 			AttachElapsedTime = 0.f;
+			MinAutoSlopeWeight = 1.f;
 		}
 
 		void ResetDetach()
@@ -551,28 +495,23 @@ private:
 			bDetaching = false;
 			DetachElapsedTime = 0.f;
 			DetachRotation = FQuat::Identity;
-			DetachPivotOffset = 0.f;
-			DetachClearanceOffset = 0.f;
 		}
 
+		TOptional<FVector> RootSampleWorld;
+		FVector LastProbeRootWorld = FVector::ZeroVector;
 		FVector PlanePoint = FVector::ZeroVector;
 		FVector PlaneNormal = FVector::UpVector;
 		FVector SmoothedNormal = FVector::UpVector;
 		double LastPlaneTime = -1.0;
 		float SlopeWeight = 0.f;
-		float SmoothedPivotOffset = 0.f;
-		float SmoothedClearanceOffset = 0.f;
-		float HeadClearanceRaise = 0.f;
+		float MinAutoSlopeWeight = 1.f;
 		float AttachElapsedTime = 0.f;
 		float DetachElapsedTime = 0.f;
 		float LastAppliedBlendWeight = 0.f;
 		FQuat LastAppliedRotation = FQuat::Identity;
-		float LastAppliedPivotOffset = 0.f;
-		float LastAppliedClearanceOffset = 0.f;
 		FQuat DetachRotation = FQuat::Identity;
-		float DetachPivotOffset = 0.f;
-		float DetachClearanceOffset = 0.f;
 		uint64 LastSolveUpdate = MAX_uint64;
+		bool bHasProbeAnchor = false;
 		bool bHasPlane = false;
 		bool bWasAligned = false;
 		bool bDetaching = false;
@@ -602,26 +541,17 @@ private:
 	const TCHAR* DescribeLimbContact(const FLimbState& Limb) const;
 	void DrawLimbDebug(FAnimInstanceProxy& Proxy, const FLimbState& Limb, const TCHAR* Label, const FColor& SideColor) const;
 
-	// Grounding & compact PBIK helpers (AnimNode_GetUpFullBodyIK_Grounding.cpp)
+	// Grounding helpers (AnimNode_GetUpFullBodyIK_Grounding.cpp)
 	void ProbeGround(const USkeletalMeshComponent& Mesh, const FCollisionQueryParams& Params, double Now);
 	void CaptureBodySamples(FComponentSpacePoseContext& Output);
-	bool EnsureSolver(FComponentSpacePoseContext& Output);
-	void AlignBodyToSlope(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
-	    float& OutBodySolveWeight, FQuat& OutAppliedRotation);
-	void SetLimbPBIKGoal(FComponentSpacePoseContext& Working, const FLimbState& Limb,
-	    const FBoneReference& Bone, int32 Effector);
-	void SolveFullBody(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
-	    float BodySolveWeight, TArray<FBoneTransform>& OutBoneTransforms);
-	void BuildOutput(FComponentSpacePoseContext& Working, float BodySolveWeight, bool bUsedPBIK,
-	    TArray<FBoneTransform>& OutBoneTransforms);
-	float GetLimbEffectiveWeight(ELimbSlot Slot) const;
-	const FLimbGoalSnapshot* FindLimbGoal(ELimbSlot Slot) const;
+	bool AlignBodyToSlope(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
+	    FQuat& OutAppliedRotation, FBoneTransform& OutPelvisTransform);
+	void BuildOutput(bool bHasBodyTransform, const FBoneTransform& PelvisTransform,
+	    TArray<FBoneTransform>& OutBoneTransforms) const;
 	void DrawGroundDebug(FComponentSpacePoseContext& Output) const;
 
 	// Region & grounding state
 	TArray<FBodyProbe> BodyProbes;
-	FBodyProbe HeadProbe;
-	FBodyProbe PelvisProbe;
 	FGroundingState Grounding;
 	FAlphaState BodyAlphaState;
 	FAlphaState FootAlphaState;
@@ -629,10 +559,7 @@ private:
 	FLimbState RightHandState;
 	FLimbState LeftFootState;
 	FLimbState RightFootState;
-
-	// Compact PBIK & reusable working buffers (zero steady-state heap allocations)
-	TSharedPtr<FGetUpFullBodySolverState> SolverState;
-	TArray<FTransform> CachedBaseLocals;
+	float ReferenceStandingHeight = 90.f;
 
 	// Game-thread identity snapshots (never dereferenced on worker threads)
 	TWeakObjectPtr<const USkeletalMeshComponent> SourceMesh;

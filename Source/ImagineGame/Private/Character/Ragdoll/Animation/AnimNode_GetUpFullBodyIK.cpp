@@ -76,7 +76,6 @@ FAnimNode_GetUpFullBodyIK::FAnimNode_GetUpFullBodyIK()
 	LeftHand.BoneName = TEXT("hand_l");
 	RightHand.BoneName = TEXT("hand_r");
 	PelvisBone.BoneName = TEXT("pelvis");
-	HeadBone.BoneName = TEXT("head");
 	LeftFoot.BoneName = TEXT("foot_l");
 	RightFoot.BoneName = TEXT("foot_r");
 
@@ -141,8 +140,6 @@ void FAnimNode_GetUpFullBodyIK::Reset()
 	{
 		Probe.ResetRuntime();
 	}
-	HeadProbe.ResetRuntime();
-	PelvisProbe.ResetRuntime();
 	SourceMesh.Reset();
 	SourceAnimInstance.Reset();
 	SourceMeshAsset.Reset();
@@ -156,8 +153,6 @@ void FAnimNode_GetUpFullBodyIK::Initialize_AnyThread(const FAnimationInitializeC
 	FAnimNode_SkeletalControlBase::Initialize_AnyThread(Context);
 	Reset();
 	UpdateCounter.Reset();
-	SolverState.Reset();
-	CachedBaseLocals.Reset();
 	AnimationUpdateCounter = 0;
 	UpdateDeltaTime = 0.f;
 }
@@ -197,10 +192,6 @@ void FAnimNode_GetUpFullBodyIK::InitializeBoneReferences(const FBoneContainer& R
 	InitializeAndValidateBoneRef(LeftHand, RequiredBones);
 	InitializeAndValidateBoneRef(RightHand, RequiredBones);
 	InitializeAndValidateBoneRef(PelvisBone, RequiredBones);
-	if (!HeadBone.BoneName.IsNone())
-	{
-		InitializeAndValidateBoneRef(HeadBone, RequiredBones);
-	}
 	InitializeAndValidateBoneRef(LeftFoot, RequiredBones);
 	InitializeAndValidateBoneRef(RightFoot, RequiredBones);
 
@@ -211,18 +202,33 @@ void FAnimNode_GetUpFullBodyIK::InitializeBoneReferences(const FBoneContainer& R
 		if (Probe.Bone.BoneName != GroundProbeBones[Index].BoneName)
 		{
 			Probe = FBodyProbe();
+			Grounding.bHasProbeAnchor = false;
 			Grounding.bHasPlane = false;
 		}
 		Probe.Bone = GroundProbeBones[Index];
 		InitializeAndValidateBoneRef(Probe.Bone, RequiredBones);
 	}
-	HeadProbe.ResetRuntime();
-	HeadProbe.Bone = HeadBone;
-	PelvisProbe.ResetRuntime();
-	PelvisProbe.Bone = PelvisBone;
 
-	SolverState.Reset();
-	CachedBaseLocals.Reset();
+	ReferenceStandingHeight = 90.f;
+	if (PelvisBone.IsValidToEvaluate(RequiredBones) &&
+	    LeftFoot.IsValidToEvaluate(RequiredBones) && RightFoot.IsValidToEvaluate(RequiredBones))
+	{
+		const auto ComputeRefPoseCS = [&RequiredBones](FCompactPoseBoneIndex Index)
+		{
+			FTransform CS = RequiredBones.GetRefPoseTransform(Index);
+			for (FCompactPoseBoneIndex Parent = RequiredBones.GetParentBoneIndex(Index);
+			     Parent.IsValid(); Parent = RequiredBones.GetParentBoneIndex(Parent))
+			{
+				CS *= RequiredBones.GetRefPoseTransform(Parent);
+			}
+			return CS;
+		};
+		const double PelvisRefZ = ComputeRefPoseCS(PelvisBone.GetCompactPoseIndex(RequiredBones)).GetLocation().Z;
+		const double MeanFootRefZ = (ComputeRefPoseCS(LeftFoot.GetCompactPoseIndex(RequiredBones)).GetLocation().Z +
+		    ComputeRefPoseCS(RightFoot.GetCompactPoseIndex(RequiredBones)).GetLocation().Z) * 0.5;
+		ReferenceStandingHeight = FMath::Max(1.f, static_cast<float>(PelvisRefZ - MeanFootRefZ));
+	}
+
 	const FVector SafeUp = -TraceDirection.GetSafeNormal();
 	Grounding.Reset(SafeUp.IsNearlyZero() ? FVector::UpVector : SafeUp);
 	LeftHandState.ResetContact();
@@ -316,16 +322,13 @@ void FAnimNode_GetUpFullBodyIK::PreUpdate(const UAnimInstance* InAnimInstance)
 
 	if (!bShouldProbeBody && !bShouldProbeLimbs)
 	{
+		Grounding.bHasProbeAnchor = false;
 		Grounding.bHasPlane = false;
 		for (FBodyProbe& Probe : BodyProbes)
 		{
 			Probe.bHit = false;
 			Probe.bProbed = false;
 		}
-		HeadProbe.bHit = false;
-		HeadProbe.bProbed = false;
-		PelvisProbe.bHit = false;
-		PelvisProbe.bProbed = false;
 		return;
 	}
 
@@ -342,16 +345,13 @@ void FAnimNode_GetUpFullBodyIK::PreUpdate(const UAnimInstance* InAnimInstance)
 	}
 	else
 	{
+		Grounding.bHasProbeAnchor = false;
 		Grounding.bHasPlane = false;
 		for (FBodyProbe& Probe : BodyProbes)
 		{
 			Probe.bHit = false;
 			Probe.bProbed = false;
 		}
-		HeadProbe.bHit = false;
-		HeadProbe.bProbed = false;
-		PelvisProbe.bHit = false;
-		PelvisProbe.bProbed = false;
 	}
 
 	UpdateLimbContact(LeftHandState, *Mesh, LeftHand, LeftPalmSocket, QueryParams, Now, false);
@@ -1022,19 +1022,15 @@ void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Worki
 		return;
 	}
 
-	float EndRotAlpha = 0.f;
 	if (bIsFoot)
 	{
 		FQuat FootGoalRotCS = EndCS.GetRotation();
-		UpdateFootOrientationGoal(Limb, ComponentToWorld, EndCS, FinalBlendWeight, FootGoalRotCS, EndRotAlpha);
-		if (EndRotAlpha > UE_KINDA_SMALL_NUMBER)
+		float FootRotAlpha = 0.f;
+		UpdateFootOrientationGoal(Limb, ComponentToWorld, EndCS, FinalBlendWeight, FootGoalRotCS, FootRotAlpha);
+		if (FootRotAlpha > UE_KINDA_SMALL_NUMBER)
 		{
-			EndCS.SetRotation(FQuat::Slerp(EndCS.GetRotation(), FootGoalRotCS, EndRotAlpha).GetNormalized());
+			EndCS.SetRotation(FQuat::Slerp(EndCS.GetRotation(), FootGoalRotCS, FootRotAlpha).GetNormalized());
 		}
-	}
-	else if (MaxHandSlopeAngle > 0.f)
-	{
-		EndRotAlpha = FMath::Clamp(FinalBlendWeight, 0.f, 1.f);
 	}
 
 	Limb.GoalSnapshot.UpperIndex = UpperIndex;
@@ -1043,8 +1039,6 @@ void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Worki
 	Limb.GoalSnapshot.UpperCS = UpperCS;
 	Limb.GoalSnapshot.MidCS = MidCS;
 	Limb.GoalSnapshot.EndCS = EndCS;
-	Limb.GoalSnapshot.EndRotationAlpha = EndRotAlpha;
-	Limb.GoalSnapshot.EffectiveWeight = FMath::Clamp(FinalBlendWeight, 0.f, 1.f);
 	Limb.GoalSnapshot.bValid = true;
 }
 
@@ -1070,18 +1064,14 @@ void FAnimNode_GetUpFullBodyIK::EvaluateSkeletalControl_AnyThread(
 	{
 		return;
 	}
-	if (!EnsureSolver(Output))
-	{
-		return;
-	}
 
 	FComponentSpacePoseContext Working(Output);
 	Working.Pose = Output.Pose;
 	Working.Curve = Output.Curve;
 
-	float BodySolveWeight = 0.f;
 	FQuat AppliedBodyRotation = FQuat::Identity;
-	AlignBodyToSlope(Output, Working, BodySolveWeight, AppliedBodyRotation);
+	FBoneTransform PelvisTransform;
+	const bool bHasBodyTransform = AlignBodyToSlope(Output, Working, AppliedBodyRotation, PelvisTransform);
 
 	const FVector UpWorld = -TraceDirection.GetSafeNormal();
 	const FVector BodyAlignedUpWorld = UpWorld.IsNearlyZero()
@@ -1093,7 +1083,7 @@ void FAnimNode_GetUpFullBodyIK::EvaluateSkeletalControl_AnyThread(
 	EvaluateLimbIK(Working, LeftFootState, LeftFoot, true, FootAlphaState.EffectiveAlpha, BodyAlignedUpWorld);
 	EvaluateLimbIK(Working, RightFootState, RightFoot, true, FootAlphaState.EffectiveAlpha, BodyAlignedUpWorld);
 
-	SolveFullBody(Output, Working, BodySolveWeight, OutBoneTransforms);
+	BuildOutput(bHasBodyTransform, PelvisTransform, OutBoneTransforms);
 
 	if (DebugDrawLevel > 0)
 	{
