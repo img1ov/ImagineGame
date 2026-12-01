@@ -490,6 +490,7 @@ void UIMGGameplayAbility_Ragdoll::StopActiveRecoveryMontage(bool bImmediate)
 	const TWeakObjectPtr<UAnimMontage> ActiveMontage = Action.ActiveRecoveryMontage;
 	Action.ActiveRecoveryMontage.Reset();
 	Action.bMontageFinished = false;
+	Action.bMontageStopPending = false;
 	Action.CompletionFrame = MAX_uint64;
 	ClearMontageTaskBindings(/*bEndTask=*/!bIsAbilityEnding);
 	if (!ActiveMontage.IsValid())
@@ -497,16 +498,20 @@ void UIMGGameplayAbility_Ragdoll::StopActiveRecoveryMontage(bool bImmediate)
 		return;
 	}
 	const float BlendOutOverride = bImmediate ? 0.f : -1.f;
-	if (Action.ASC.IsValid() && Action.ASC->GetCurrentMontage() == ActiveMontage.Get())
+	const ACharacter* OwnerCharacter = Cast<ACharacter>(Action.Avatar.Get());
+	UAnimInstance* Anim = OwnerCharacter && OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr;
+	if (Action.ASC.IsValid() && Action.ASC->GetCurrentMontage() == ActiveMontage.Get() && Anim &&
+		Anim->GetActiveInstanceForMontage(ActiveMontage.Get()))
 	{
 		Action.ASC->CurrentMontageStop(BlendOutOverride);
 	}
-	else if (const ACharacter* OwnerCharacter = Cast<ACharacter>(Action.Avatar.Get()))
+	else if (Anim)
 	{
-		if (UAnimInstance* Anim = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr;
-			Anim && Anim->Montage_IsPlaying(ActiveMontage.Get()))
+		if (FAnimMontageInstance* Instance = Anim->GetInstanceForMontage(ActiveMontage.Get());
+			Instance && (bImmediate || !Instance->IsStopped()))
 		{
-			Anim->Montage_Stop(bImmediate ? 0.f : ActiveMontage->BlendOut.GetBlendTime(), ActiveMontage.Get());
+			// Preserve a notify's existing blend settings; immediate prediction rollback must still remove its weight.
+			Instance->Stop(FAlphaBlend(ActiveMontage->BlendOut, bImmediate ? 0.f : ActiveMontage->BlendOut.GetBlendTime()));
 		}
 	}
 }

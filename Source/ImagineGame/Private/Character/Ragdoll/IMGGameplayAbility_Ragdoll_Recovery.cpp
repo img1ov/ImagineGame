@@ -580,6 +580,10 @@ void UIMGGameplayAbility_Ragdoll::ReconcilePredictedRecovery(const FRagdollRecov
 			}
 			UE_LOG(LogIMGAbilitySystem, Verbose, TEXT("[RagdollGA] Prediction accepted Avatar=%s Session=%u Attempt=%u"),
 				*GetPathNameSafe(Action.Avatar.Get()), Action.Session, Approval.Attempt);
+			if (Action.bMontageStopPending)
+			{
+				OnRecoveryInterrupted();
+			}
 			return;
 		}
 		// Authority approved a different attempt or selection (e.g. emergency fallback). Adopt authority recovery directly.
@@ -793,14 +797,14 @@ bool UIMGGameplayAbility_Ragdoll::LaunchRecoveryMontage(
 		bPredicted, *GetNameSafe(Selection.Montage), StartPosition, Elapsed, Remaining);
 	// Leave bStopWhenAbilityEnds=false so normal BlendOut completions glide into locomotion; EndAbility stops on cancel.
 	MontageTask = UAbilityTask_PlayMontageAndWait::CreatePlayMontageAndWaitProxy(
-		this, NAME_None, Selection.Montage, Selection.PlayRate, NAME_None, false, 1.f, StartPosition);
+		this, NAME_None, Selection.Montage, Selection.PlayRate, NAME_None, false, 1.f, StartPosition, true);
 	if (bCompleteOnMontageBlendOut)
 	{
 		MontageTask->OnBlendOut.AddDynamic(this, &ThisClass::OnRecoveryCompleted);
 	}
 	MontageTask->OnCompleted.AddDynamic(this, &ThisClass::OnRecoveryCompleted);
 	MontageTask->OnInterrupted.AddDynamic(this, &ThisClass::OnRecoveryInterrupted);
-	MontageTask->OnCancelled.AddDynamic(this, &ThisClass::OnRecoveryInterrupted);
+	MontageTask->OnCancelled.AddDynamic(this, &ThisClass::OnRecoveryCancelled);
 	MontageTask->ReadyForActivation();
 	if (!IsActionCurrent(Session))
 	{
@@ -849,8 +853,37 @@ void UIMGGameplayAbility_Ragdoll::OnRecoveryCompleted()
 
 void UIMGGameplayAbility_Ragdoll::OnRecoveryInterrupted()
 {
+	if (!IsActionCurrent() || Action.bMontageFinished)
+	{
+		return;
+	}
+	if (IsDeathHandoff())
+	{
+		OnRecoveryCancelled();
+		return;
+	}
+	if (Action.bPredictedRecovery)
+	{
+		// A notify may stop playback before approval arrives. Keep the attempt until authority accepts or rejects it.
+		Action.bMontageStopPending = true;
+		if (!bProcessingAction)
+		{
+			CheckRagdoll();
+		}
+		return;
+	}
+	AbortAction(TEXT("Recovery montage stopped"));
+}
+
+void UIMGGameplayAbility_Ragdoll::OnRecoveryCancelled()
+{
 	if (!IsActionCurrent())
 	{
+		return;
+	}
+	if (IsDeathHandoff())
+	{
+		AbortAction(TEXT("Recovery cancelled by death or disabled movement"));
 		return;
 	}
 	if (Action.bPredictedRecovery && CurrentActorInfo && !CurrentActorInfo->IsNetAuthority())
@@ -858,9 +891,9 @@ void UIMGGameplayAbility_Ragdoll::OnRecoveryInterrupted()
 		const FRagdollRecoveryRepState& Approval = Action.Body->GetRecoveryApproval();
 		if (!Approval.bApproved && !Approval.bEnded)
 		{
-			RollbackPredictedRecovery(TEXT("Predicted recovery montage interrupted"));
+			RollbackPredictedRecovery(TEXT("Predicted recovery montage task cancelled or failed"));
 			return;
 		}
 	}
-	AbortAction(TEXT("Recovery montage interrupted or failed"));
+	AbortAction(TEXT("Recovery montage task cancelled or failed"));
 }

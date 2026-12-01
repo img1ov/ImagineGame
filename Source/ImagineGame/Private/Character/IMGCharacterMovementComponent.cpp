@@ -164,7 +164,14 @@ void UIMGCharacterMovementComponent::StartNewPhysics(float DeltaTime, int32 Iter
 
 void UIMGCharacterMovementComponent::CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration)
 {
-	if (IsMovingOnGround() && MovementRequestRuntime.bContextApplied && !IsRagdollRecovering()
+	if (IsRagdollRecovering())
+	{
+		// Animation notifies need the move's input; suppress its physical effect only while integrating velocity.
+		TGuardValue<FVector> RecoveryAcceleration(Acceleration, FVector::ZeroVector);
+		Super::CalcVelocity(DeltaTime, Friction, bFluid, BrakingDeceleration);
+		return;
+	}
+	if (IsMovingOnGround() && MovementRequestRuntime.bContextApplied
 		&& !HasAnimRootMotion() && !HasRootMotionSources())
 	{
 		// Speed-dependent rules and input strength must use this physics step's starting velocity.

@@ -476,6 +476,18 @@ FIMGReplicatedMontagePrerequisiteResult UIMGRagdollComponent::CheckRecoveryMonta
 	if (RecoveryApproval.bEnded ||
 		(GetRagdollSession() == RecoveryApproval.Session && GetRagdollPhase() == ERagdollPhase::Inactive))
 	{
+		const UIMGAbilitySystemComponent* ASC = RecoveryPresentation.ASC.Get();
+		const USkeletalMeshComponent* Mesh = Character.IsValid() ? Character->GetMesh() : nullptr;
+		const UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
+		const bool bCanFinishRecovery = GetRagdollSession() == RecoveryApproval.Session && Movement.IsValid() &&
+			Movement->MovementMode != MOVE_None && (GetRagdollPhase() != ERagdollPhase::Inactive ||
+				ActiveState.EndReason == ERagdollEndReason::Recovered || ActiveState.EndReason == ERagdollEndReason::Interrupted);
+		if (bCanFinishRecovery && ASC && ASC->MatchesReplicatedMontageInstance(Montage, PlayInstanceId) &&
+			Anim && Anim->GetInstanceForMontage(Montage))
+		{
+			// Terminal approval may arrive before the montage stop; preserve only the already-playing instance.
+			return {EIMGReplicatedMontageReadiness::Ready, RecoveryApproval.Selection.StartTime, NAME_None};
+		}
 		return {EIMGReplicatedMontageReadiness::Discard, -1.f, TEXT("RagdollEnded")};
 	}
 	if (!RecoveryApproval.bApproved || RecoveryApproval.bSkipMontage)

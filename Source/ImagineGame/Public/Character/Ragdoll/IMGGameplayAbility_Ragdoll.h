@@ -140,6 +140,7 @@ private:
 		FName RecoveryWaitReason = NAME_None;
 		uint8 UnstableGraceTicks = 0;
 		bool bPredictedRecovery = false;
+		bool bMontageStopPending = false;
 		bool bTransferred = false;
 		bool bCompleted = false;
 		bool bMontageFinished = false;
@@ -192,6 +193,8 @@ private:
 	void OnRecoveryCompleted();
 	UFUNCTION()
 	void OnRecoveryInterrupted();
+	UFUNCTION()
+	void OnRecoveryCancelled();
 
 	FActionState Action;
 	FTimerHandle CheckTimer;

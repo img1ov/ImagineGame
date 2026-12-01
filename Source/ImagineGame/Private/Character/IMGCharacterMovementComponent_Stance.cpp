@@ -350,7 +350,6 @@ void UIMGCharacterMovementComponent::UpdateCharacterStateBeforeMovement(float De
 
 	if (IsRagdollRecovering())
 	{
-		Acceleration = FVector::ZeroVector;
 		bHasRequestedVelocity = false;
 		RequestedVelocity = FVector::ZeroVector;
 		return;
