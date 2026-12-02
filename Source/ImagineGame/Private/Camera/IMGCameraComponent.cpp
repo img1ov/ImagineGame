@@ -9,9 +9,9 @@
 #include "Camera/IMGCameraMode.h"
 #include "Camera/IMGCameraMode_Default.h"
 #include "Camera/IMGCameraShakeInstance.h"
-#include "Camera/IMGCameraShakePattern.h"
 #include "Camera/IMGCameraShakeDefinition.h"
 #include "Camera/IMGCameraAssistInterface.h"
+#include "Camera/IMGPlayerCameraManager.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/PrimitiveComponent.h"
 #include "DrawDebugHelpers.h"
@@ -31,6 +31,20 @@ namespace
 		TEXT("Lifetime of camera debug geometry in seconds (0 is one frame, maximum 2)."), ECVF_Cheat);
 	TAutoConsoleVariable<int32> CVarCameraDebugMaxQueries(TEXT("IMG.Camera.DebugMaxQueries"), 128,
 		TEXT("Maximum query shapes captured per camera update (1 to 256)."), ECVF_Cheat);
+
+	bool IsCameraManagerViewingActor(const APlayerCameraManager* CameraManager, const AActor* Target)
+	{
+		if (!IsValid(CameraManager) || CameraManager->IsActorBeingDestroyed() || !IsValid(Target))
+		{
+			return false;
+		}
+		if (CameraManager->PendingViewTarget.Target == Target)
+		{
+			return true;
+		}
+		const bool bOutgoingLocked = CameraManager->PendingViewTarget.Target != nullptr && CameraManager->BlendParams.bLockOutgoing;
+		return !bOutgoingLocked && CameraManager->ViewTarget.Target == Target;
+	}
 
 #if ENABLE_DRAW_DEBUG
 	const TCHAR* StageName(EIMGCameraCollisionStage Stage)
@@ -88,6 +102,170 @@ UIMGCameraComponent::UIMGCameraComponent(const FObjectInitializer& ObjectInitial
 	FieldOfViewOffset = 0.0f;
 }
 
+UIMGCameraComponent::FScopedViewCameraManager::FScopedViewCameraManager(UIMGCameraComponent& InCamera, const APlayerCameraManager* InCameraManager)
+	: Camera(&InCamera)
+	, PreviousManager(InCamera.EvaluatingCameraManager)
+{
+	InCamera.EvaluatingCameraManager = InCameraManager;
+}
+
+UIMGCameraComponent::FScopedViewCameraManager::~FScopedViewCameraManager()
+{
+	if (UIMGCameraComponent* ResolvedCamera = Camera.Get())
+	{
+		ResolvedCamera->EvaluatingCameraManager = PreviousManager;
+	}
+}
+
+void UIMGCameraComponent::PruneActiveViewManagers()
+{
+	ActiveViewManagers.RemoveAll([](const TWeakObjectPtr<const APlayerCameraManager>& Entry)
+	{
+		const APlayerCameraManager* Manager = Entry.Get();
+		return !IsValid(Manager) || Manager->IsActorBeingDestroyed();
+	});
+}
+
+void UIMGCameraComponent::NotifyViewTargetActivated(const APlayerCameraManager* CameraManager, bool bIsCameraCut)
+{
+	if (!IsValid(CameraManager) || CameraManager->IsActorBeingDestroyed() || bEndingPlay || bUnregistering)
+	{
+		return;
+	}
+	PruneActiveViewManagers();
+	const TWeakObjectPtr<const APlayerCameraManager> ManagerKey(CameraManager);
+	const bool bWasViewed = !ActiveViewManagers.IsEmpty();
+	const bool bAlreadyTracked = ActiveViewManagers.ContainsByPredicate([&ManagerKey](const TWeakObjectPtr<const APlayerCameraManager>& Entry)
+	{
+		return Entry.HasSameIndexAndSerialNumber(ManagerKey);
+	});
+	if (!bAlreadyTracked)
+	{
+		ActiveViewManagers.Add(ManagerKey);
+	}
+	if (!bWasViewed)
+	{
+		if (bIsCameraCut)
+		{
+			LastShakeCutFrame = GFrameCounter;
+		}
+		DiscardCameraShakesBeforeCurrentFrame();
+		ResetCollision();
+		if (CameraModeStack)
+		{
+			if (IsRegistered() && IsActive())
+			{
+				CameraModeStack->ActivateStack();
+			}
+			CameraModeStack->ResetInterpolation();
+		}
+		FieldOfViewOffset = 0.f;
+		FieldOfViewOffsetFrame = MAX_uint64;
+		LastCameraUpdateFrame = MAX_uint64;
+	}
+	else if (bIsCameraCut)
+	{
+		LastShakeCutFrame = GFrameCounter;
+		DiscardCameraShakesBeforeCurrentFrame();
+	}
+}
+
+void UIMGCameraComponent::NotifyViewTargetEnded(const APlayerCameraManager* CameraManager)
+{
+	const TWeakObjectPtr<const APlayerCameraManager> ManagerKey(CameraManager);
+	ActiveViewManagers.RemoveAll([&ManagerKey](const TWeakObjectPtr<const APlayerCameraManager>& Entry)
+	{
+		const APlayerCameraManager* Manager = Entry.Get();
+		return !IsValid(Manager) || Manager->IsActorBeingDestroyed() || Entry.HasSameIndexAndSerialNumber(ManagerKey);
+	});
+	if (EvaluatingCameraManager.HasSameIndexAndSerialNumber(ManagerKey))
+	{
+		EvaluatingCameraManager.Reset();
+	}
+	if (ActiveViewManagers.IsEmpty())
+	{
+		StopAllCameraShakes(true);
+		ResetShakeContext();
+		ResetCollision();
+		if (CameraModeStack)
+		{
+			CameraModeStack->DeactivateStack();
+			CameraModeStack->ResetInterpolation();
+		}
+		FieldOfViewOffset = 0.f;
+		FieldOfViewOffsetFrame = MAX_uint64;
+		LastCameraUpdateFrame = MAX_uint64;
+	}
+}
+
+const APlayerCameraManager* UIMGCameraComponent::GetViewingCameraManager() const
+{
+	if (const APlayerCameraManager* Evaluating = EvaluatingCameraManager.Get();
+		IsValid(Evaluating) && !Evaluating->IsActorBeingDestroyed())
+	{
+		return Evaluating;
+	}
+	for (const TWeakObjectPtr<const APlayerCameraManager>& Entry : ActiveViewManagers)
+	{
+		if (const APlayerCameraManager* Manager = Entry.Get();
+			IsValid(Manager) && !Manager->IsActorBeingDestroyed())
+		{
+			return Manager;
+		}
+	}
+	// Fallback only when a level uses a non-IMG PlayerCameraManager that does not push ViewTarget hooks.
+	const AActor* Target = GetTargetActor();
+	const UWorld* World = GetWorld();
+	if (!IsValid(Target) || Target->IsActorBeingDestroyed() || !World)
+	{
+		return nullptr;
+	}
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* PC = It->Get();
+		if (!IsValid(PC) || PC->IsActorBeingDestroyed() || !PC->IsLocalController())
+		{
+			continue;
+		}
+		const APlayerCameraManager* Manager = PC->PlayerCameraManager;
+		if (!IsValid(Manager) || Manager->IsActorBeingDestroyed() || Manager->IsA<AIMGPlayerCameraManager>())
+		{
+			continue;
+		}
+		if (IsCameraManagerViewingActor(Manager, Target))
+		{
+			return Manager;
+		}
+	}
+	return nullptr;
+}
+
+const APlayerController* UIMGCameraComponent::GetViewingPlayerController() const
+{
+	if (const APlayerCameraManager* Manager = GetViewingCameraManager())
+	{
+		const APlayerController* OwnerPC = Manager->GetOwningPlayerController();
+		if (IsValid(OwnerPC) && !OwnerPC->IsActorBeingDestroyed())
+		{
+			return OwnerPC;
+		}
+	}
+	const APawn* TargetPawn = Cast<APawn>(GetTargetActor());
+	const APlayerController* PawnPC = TargetPawn ? TargetPawn->GetController<APlayerController>() : nullptr;
+	return IsValid(PawnPC) && !PawnPC->IsActorBeingDestroyed() ? PawnPC : nullptr;
+}
+
+bool UIMGCameraComponent::IsGameCameraCutThisFrame() const
+{
+	const APlayerCameraManager* Manager = GetViewingCameraManager();
+	return Manager && Manager->bGameCameraCutThisFrame;
+}
+
+bool UIMGCameraComponent::IsActiveViewTarget() const
+{
+	return GetViewingCameraManager() != nullptr;
+}
+
 void UIMGCameraComponent::OnRegister()
 {
 	bEndingPlay = false;
@@ -106,13 +284,17 @@ void UIMGCameraComponent::OnRegister()
 void UIMGCameraComponent::OnUnregister()
 {
 	TGuardValue<bool> UnregisterGuard(bUnregistering, true);
+	ActiveViewManagers.Reset();
+	EvaluatingCameraManager.Reset();
 	StopAllCameraShakes(true);
+	ResetShakeContext();
 	ResetCollision();
 	if (CameraModeStack)
 	{
 		CameraModeStack->DeactivateStack();
 	}
 	FieldOfViewOffset = 0.f;
+	FieldOfViewOffsetFrame = MAX_uint64;
 	LastCameraUpdateFrame = MAX_uint64;
 	Super::OnUnregister();
 }
@@ -138,9 +320,11 @@ void UIMGCameraComponent::Deactivate()
 	if (!IsActive())
 	{
 		StopAllCameraShakes(true);
+		ResetShakeContext();
 		if (CameraModeStack) { CameraModeStack->DeactivateStack(); }
 		ResetCollision();
 		FieldOfViewOffset = 0.f;
+		FieldOfViewOffsetFrame = MAX_uint64;
 		LastCameraUpdateFrame = MAX_uint64;
 	}
 }
@@ -158,11 +342,15 @@ void UIMGCameraComponent::BeginPlay()
 void UIMGCameraComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
+	ActiveViewManagers.Reset();
+	EvaluatingCameraManager.Reset();
 	StopAllCameraShakes(true);
+	ResetShakeContext();
 	if (CameraModeStack) { CameraModeStack->DeactivateStack(); }
 	DetermineCameraModeDelegate.Unbind();
 	ResetCollision();
 	FieldOfViewOffset = 0.f;
+	FieldOfViewOffsetFrame = MAX_uint64;
 	LastCameraUpdateFrame = MAX_uint64;
 	Super::EndPlay(EndPlayReason);
 }
@@ -180,15 +368,23 @@ void UIMGCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& Desir
 	}
 
 	const TWeakObjectPtr<AActor> Target = GetTargetActor();
+	const TWeakObjectPtr<const APlayerCameraManager> ViewingManager = GetViewingCameraManager();
 	if (bEndingPlay || bUnregistering || !IsRegistered() || !IsActive() || !CameraModeStack || !Target.IsValid()
 		|| Target->IsActorBeingDestroyed() || IsXRHeadTrackedCamera())
 	{
 		StopAllCameraShakes(true);
 		ResetCollision();
 		FieldOfViewOffset = 0.f;
+		FieldOfViewOffsetFrame = MAX_uint64;
 		LastCameraUpdateFrame = MAX_uint64;
 		Super::GetCameraView(DeltaTime, DesiredView);
 		return;
+	}
+	if (!CameraModeStack->IsStackActivate())
+	{
+		CameraModeStack->ActivateStack();
+		ResetCollision();
+		CameraModeStack->ResetInterpolation();
 	}
 	if (LastCameraUpdateFrame == MAX_uint64 || (LastCameraUpdateFrame != GFrameCounter && LastCameraUpdateFrame + 1 != GFrameCounter))
 	{
@@ -208,17 +404,25 @@ void UIMGCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& Desir
 		StopAllCameraShakes(true);
 		ResetCollision();
 		FieldOfViewOffset = 0.f;
+		FieldOfViewOffsetFrame = MAX_uint64;
 		LastCameraUpdateFrame = MAX_uint64;
 		Super::GetCameraView(DeltaTime, DesiredView);
 		return;
 	}
 
-	// Keep player controller in sync with the latest view.
-	if (APawn* TargetPawn = Cast<APawn>(GetTargetActor()))
+	// Keep player controller in sync only while this target is not blending out to another view target.
+	const APlayerCameraManager* CurrentViewingManager = ViewingManager.Get();
+	const bool bBlendingOutToAnotherTarget = IsValid(CurrentViewingManager)
+		&& CurrentViewingManager->PendingViewTarget.Target != nullptr
+		&& CurrentViewingManager->PendingViewTarget.Target != Target.Get();
+	if (IsValid(CurrentViewingManager) && !bBlendingOutToAnotherTarget)
 	{
-		if (APlayerController* PC = TargetPawn->GetController<APlayerController>())
+		if (APawn* TargetPawn = Cast<APawn>(GetTargetActor()))
 		{
-			PC->SetControlRotation(CameraModeView.ControlRotation);
+			if (APlayerController* PC = TargetPawn->GetController<APlayerController>())
+			{
+				PC->SetControlRotation(CameraModeView.ControlRotation);
+			}
 		}
 	}
 	if (!IsRegistered() || !IsActive() || bEndingPlay || bUnregistering || !Target.IsValid()
@@ -227,6 +431,7 @@ void UIMGCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& Desir
 		StopAllCameraShakes(true);
 		ResetCollision();
 		FieldOfViewOffset = 0.f;
+		FieldOfViewOffsetFrame = MAX_uint64;
 		LastCameraUpdateFrame = MAX_uint64;
 		Super::GetCameraView(DeltaTime, DesiredView);
 		return;
@@ -326,6 +531,7 @@ void UIMGCameraComponent::ResetCollision()
 	CollisionTarget.Reset();
 	CollisionAnchor.Reset();
 	CollisionController.Reset();
+	CollisionViewerController.Reset();
 }
 
 void UIMGCameraComponent::ResolveCollision(float DeltaTime, const FIMGCameraModeView& CameraModeView, FMinimalViewInfo& DesiredView)
@@ -345,17 +551,19 @@ void UIMGCameraComponent::ResolveCollision(float DeltaTime, const FIMGCameraMode
 	const AActor* ControllerActor = Request.Controller.Get();
 	if (ControllerActor && ControllerActor->IsActorBeingDestroyed()) { ControllerActor = nullptr; }
 	const TWeakObjectPtr<const AActor> CurrentController(ControllerActor);
-	const APlayerController* Controller = Cast<APlayerController>(ControllerActor);
+	const TWeakObjectPtr<const AActor> CurrentViewerController(GetViewingPlayerController());
 	if (!CollisionTarget.HasSameIndexAndSerialNumber(Request.Target) || !CollisionAnchor.HasSameIndexAndSerialNumber(Request.Anchor)
 		|| !CollisionController.HasSameIndexAndSerialNumber(CurrentController)
+		|| !CollisionViewerController.HasSameIndexAndSerialNumber(CurrentViewerController)
 		|| CollisionTraceChannel != Request.Settings.TraceChannel || bCollisionTraceComplex != Request.Settings.bTraceComplex
-		|| (Controller && Controller->PlayerCameraManager && Controller->PlayerCameraManager->bGameCameraCutThisFrame))
+		|| IsGameCameraCutThisFrame())
 	{
 		ResetCollision();
 	}
 	CollisionTarget = Request.Target;
 	CollisionAnchor = Request.Anchor;
 	CollisionController = CurrentController;
+	CollisionViewerController = CurrentViewerController;
 	CollisionTraceChannel = Request.Settings.TraceChannel;
 	bCollisionTraceComplex = Request.Settings.bTraceComplex;
 	FIMGCameraCollisionInput Input = Request.Input;
@@ -455,9 +663,7 @@ FVector2D UIMGCameraComponent::GetPerspectiveHalfFovTangents(const FMinimalViewI
 	}
 	FMinimalViewInfo ViewInfo = View;
 	FMatrix Projection = ViewInfo.CalculateProjectionMatrix();
-	const APawn* Pawn = Cast<APawn>(GetTargetActor());
-	const APlayerController* Controller = Pawn ? Pawn->GetController<APlayerController>() : nullptr;
-	if (Controller)
+	if (const APlayerController* Controller = GetViewingPlayerController())
 	{
 		if (const ULocalPlayer* LocalPlayer = Controller->GetLocalPlayer())
 		{
@@ -536,17 +742,7 @@ void UIMGCameraComponent::DrawDebug(UCanvas* Canvas) const
 	DisplayDebugManager.DrawString(FString::Printf(TEXT("   Location: %s"), *GetComponentLocation().ToCompactString()));
 	DisplayDebugManager.DrawString(FString::Printf(TEXT("   Rotation: %s"), *GetComponentRotation().ToCompactString()));
 	DisplayDebugManager.DrawString(FString::Printf(TEXT("   FOV: %f"), FieldOfView));
-	DisplayDebugManager.DrawString(FString::Printf(TEXT("   Shake instances: %d"), CameraShakes.Num()));
-	for (const UIMGCameraShakeInstance* Shake : CameraShakes)
-	{
-		if (IsValid(Shake) && Shake->GetIMGPattern() && IsValid(Shake->GetDefinition()))
-		{
-			DisplayDebugManager.DrawString(FString::Printf(TEXT("      %s [%s]: envelope %.3f, scale %.2f, frequency %.2f, %s"),
-				*GetNameSafe(Shake->GetDefinition()), *Shake->GetDefinition()->ShakeCategory.ToString(), Shake->GetIMGPattern()->GetEnvelopeLevel(),
-				Shake->ShakeScale, Shake->GetIMGPattern()->GetFrequencyScale(),
-				Shake->IsReleasing() ? TEXT("releasing") : Shake->IsContinuous() ? TEXT("continuous") : TEXT("one-shot")));
-		}
-	}
+	ShakePlayer.DrawDebug(DisplayDebugManager, TEXT("Target shakes"));
 	if (CollisionTarget.IsValid())
 	{
 		DisplayDebugManager.DrawString(FString::Printf(TEXT("   Collision: radius %.1f cm, distance %.3f, near %.2f cm, queries %d, filtered %d, root %s, camera %s, initial-overlap %s, recovered-origin %s, paused %s, push-budget %s"),

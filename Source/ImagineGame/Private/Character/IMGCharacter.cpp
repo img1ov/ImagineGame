@@ -2,19 +2,16 @@
 
 #include "Character/IMGCharacter.h"
 
-#include "Animation/PoseSnapshot.h"
-#include "Engine/SkeletalMesh.h"
-
 #include "IMGGameplayTags.h"
 #include "IMGLogChannels.h"
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
 #include "Camera/IMGCameraComponent.h"
+#include "Character/IMGCharacterMeshComponent.h"
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Character/IMGHealthComponent.h"
 #include "Character/IMGPawnExtensionComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Net/UnrealNetwork.h"
-#include "PhysicsEngine/BodyInstance.h"
 #include "Player/IMGPlayerController.h"
 #include "Player/IMGPlayerState.h"
 
@@ -23,12 +20,12 @@
 static FName NAME_IMGCharacterCollisionProfile_Capsule(TEXT("IMGPawnCapsule"));
 static FName NAME_IMGCharacterCollisionProfile_Mesh(TEXT("IMGPawnMesh"));
 
-FSharedRepMovement::FSharedRepMovement()
+FIMGSharedRepMovement::FIMGSharedRepMovement()
 {
 	RepMovement.LocationQuantizationLevel = EVectorQuantization::RoundTwoDecimals;
 }
 
-bool FSharedRepMovement::FillForCharacter(ACharacter* Character)
+bool FIMGSharedRepMovement::FillForCharacter(ACharacter* Character)
 {
 	if (USceneComponent* PawnRootComponent = Character->GetRootComponent())
 	{
@@ -56,7 +53,7 @@ bool FSharedRepMovement::FillForCharacter(ACharacter* Character)
 	return false;
 }
 
-bool FSharedRepMovement::Equals(const FSharedRepMovement& Other, ACharacter* Character) const
+bool FIMGSharedRepMovement::Equals(const FIMGSharedRepMovement& Other, ACharacter* Character) const
 {
 	if (RepMovement.Location != Other.RepMovement.Location)
 	{
@@ -91,7 +88,7 @@ bool FSharedRepMovement::Equals(const FSharedRepMovement& Other, ACharacter* Cha
 	return true;
 }
 
-bool FSharedRepMovement::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess)
+bool FIMGSharedRepMovement::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess)
 {
 	bOutSuccess = true;
 	RepMovement.NetSerialize(Ar, Map, bOutSuccess);
@@ -126,68 +123,6 @@ bool FSharedRepMovement::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool
 
 	bOutSuccess &= !Ar.IsError();
 	return true;
-}
-
-void UIMGCharacterMeshComponent::RebaseFinalizedPose(const FTransform& PreviousComponentTransform, const FPoseSnapshot* Snapshot)
-{
-	check(IsInGameThread());
-	if (GetNumComponentSpaceTransforms() == 0 || !PreviousComponentTransform.IsValid() || !GetComponentTransform().IsValid()
-		|| (!Snapshot && PreviousComponentTransform.Equals(GetComponentTransform())))
-	{
-		return;
-	}
-	if (Snapshot && (!Snapshot->bIsValid || !GetSkeletalMeshAsset()
-		|| Snapshot->SkeletalMeshName != GetSkeletalMeshAsset()->GetFName()
-		|| Snapshot->LocalTransforms.Num() != GetNumComponentSpaceTransforms()))
-	{
-		return;
-	}
-	// A pending evaluation belongs to the previous frame; do not dispatch its events during a pose handoff.
-	HandleExistingParallelEvaluationTask(/*bBlockOnTask=*/true, /*bPerformPostAnimEvaluation=*/false);
-	TArray<FTransform>& RebasedPose = GetEditableComponentSpaceTransforms();
-	RebasedPose = GetComponentSpaceTransforms();
-	if (Snapshot)
-	{
-		const FReferenceSkeleton& Skeleton = GetSkeletalMeshAsset()->GetRefSkeleton();
-		for (int32 Index = 0; Index < RebasedPose.Num(); ++Index)
-		{
-			const int32 Parent = Skeleton.GetParentIndex(Index);
-			RebasedPose[Index] = Parent == INDEX_NONE ? Snapshot->LocalTransforms[Index]
-				: Snapshot->LocalTransforms[Index] * RebasedPose[Parent];
-		}
-	}
-	for (FTransform& Bone : RebasedPose)
-	{
-		Bone = (Bone * PreviousComponentTransform).GetRelativeTransform(GetComponentTransform());
-		Bone.NormalizeRotation();
-	}
-	GetEditableBoneVisibilityStates() = GetBoneVisibilityStates();
-	bNeedToFlipSpaceBaseBuffers = true;
-	// Publish coordinates only. The skeletal override dispatches animation events, which were not evaluated here.
-	USkinnedMeshComponent::FinalizeBoneTransform();
-	// Re-sync bone/socket-attached children (e.g. backpacks/weapons) and follower meshes to the rebased pose
-	// so they never spend a frame at OldBoneCS * NewMeshWorld before the next animation tick.
-	UpdateChildTransforms(EUpdateTransformFlags::OnlyUpdateIfUsingSocket);
-	RefreshFollowerComponents();
-	InvalidateCachedBounds();
-	UpdateBounds();
-	MarkRenderTransformDirty();
-	MarkRenderDynamicDataDirty();
-}
-
-bool UIMGCharacterMeshComponent::MoveComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,
-	FHitResult* OutHit, EMoveComponentFlags MoveFlags, ETeleportType Teleport)
-{
-	if (PhysicsTransformUpdateMode == EPhysicsTransformUpdateMode::ComponentTransformIsKinematic
-		&& Teleport == ETeleportType::None)
-	{
-		if (const FBodyInstance* RootBody = GetBodyInstance(); RootBody && RootBody->IsInstanceSimulatingPhysics())
-		{
-			// Move the animation target frame, leaving simulated bodies and their velocities in world space.
-			MoveFlags |= MOVECOMP_SkipPhysicsMove;
-		}
-	}
-	return Super::MoveComponentImpl(Delta, NewRotation, bSweep, OutHit, MoveFlags, Teleport);
 }
 
 AIMGCharacter::AIMGCharacter(const FObjectInitializer& ObjectInitializer)
@@ -848,7 +783,7 @@ bool AIMGCharacter::UpdateSharedReplication()
 {
 	if (GetLocalRole() == ROLE_Authority)
 	{
-		FSharedRepMovement SharedMovement;
+		FIMGSharedRepMovement SharedMovement;
 		if (SharedMovement.FillForCharacter(this))
 		{
 			// Only call FastSharedReplication if data has changed since the last frame.
@@ -870,7 +805,7 @@ bool AIMGCharacter::UpdateSharedReplication()
 	return false;
 }
 
-void AIMGCharacter::FastSharedReplication_Implementation(const FSharedRepMovement& SharedRepMovement)
+void AIMGCharacter::FastSharedReplication_Implementation(const FIMGSharedRepMovement& SharedRepMovement)
 {
 	if (GetWorld()->IsPlayingReplay())
 	{

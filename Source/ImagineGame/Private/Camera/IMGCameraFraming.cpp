@@ -4,6 +4,9 @@
 
 namespace
 {
+	constexpr double MinLookAtDistanceCm = 1.0;
+	constexpr double MinHorizontalDirectionSquared = 1e-4;
+
 	float Finite(float Value, float Default, float Min, float Max)
 	{
 		return FMath::Clamp(FMath::IsFinite(Value) ? Value : Default, Min, Max);
@@ -110,16 +113,16 @@ FRotator IMGCameraFraming::ResolveLookAt(const FIMGCameraFramingResult& Frame, c
 		|| RawRotation.ContainsNaN() || FinalRotation.ContainsNaN()) { return FinalRotation; }
 	FVector DesiredFront;
 	FVector ReferenceFront = Frame.Rotation.Vector();
-	FQuat RemoveCollisionRotation = FQuat::Identity;
-	float Weight = Frame.PostCollisionLookAtWeight;
+	bool bRemoveCollisionRotation = false;
+	float Weight = FMath::Clamp(Frame.PostCollisionLookAtWeight, 0.f, 1.f);
 	if (Frame.FocusPoint.IsSet() && Frame.FocusWeight > UE_SMALL_NUMBER)
 	{
 		DesiredFront = *Frame.FocusPoint - FinalLocation;
 		if (DesiredFront.SizeSquared() < FMath::Square(double(Frame.MinFocusDistance))) { return FinalRotation; }
 		ReferenceFront = *Frame.FocusPoint - RawLocation;
 		if (!ReferenceFront.Normalize()) { return FinalRotation; }
-		Weight = Frame.FocusWeight;
-		RemoveCollisionRotation = (FinalRotation.Quaternion() * RawRotation.Quaternion().Inverse()).Inverse();
+		Weight = FMath::Clamp(Frame.FocusWeight, 0.f, 1.f);
+		bRemoveCollisionRotation = true;
 	}
 	else
 	{
@@ -131,11 +134,26 @@ FRotator IMGCameraFraming::ResolveLookAt(const FIMGCameraFramingResult& Frame, c
 		if ((FinalDelta - Axis * FVector::DotProduct(FinalDelta, Axis)).SizeSquared() <= FMath::Square(double(Frame.OffAxisTolerance))) { return FinalRotation; }
 		const double Ratio = FMath::Clamp(FinalDelta.Size() / Length, 0.0, 1.0);
 		DesiredFront = FMath::Lerp(CollisionRoot, Frame.OrbitPivot, Ratio) - FinalLocation;
+		const double MinDistance = FMath::Max(double(Frame.OffAxisTolerance), MinLookAtDistanceCm);
+		if (DesiredFront.SizeSquared() <= FMath::Square(MinDistance)) { return FinalRotation; }
 	}
 	if (!DesiredFront.Normalize()) { return FinalRotation; }
-	// Apply a geometric correction without discarding the current visual rotation offsets.
-	const FQuat Delta = FQuat::FindBetweenNormals(ReferenceFront, DesiredFront) * RemoveCollisionRotation;
-	FRotator Result = (FQuat::Slerp(FQuat::Identity, Delta, Weight) * FinalRotation.Quaternion()).Rotator();
-	Result.Pitch = FMath::Clamp(Result.Pitch, double(Frame.MinPitch), double(Frame.MaxPitch));
+
+	// Apply geometric yaw/pitch correction in roll-free orientation space so off-axis collision never injects roll.
+	const FRotator ReferenceRot = ReferenceFront.ToOrientationRotator();
+	const FRotator DesiredRot = DesiredFront.ToOrientationRotator();
+	const bool bHasHorizontalHeading = DesiredFront.SizeSquared2D() > MinHorizontalDirectionSquared
+		&& ReferenceFront.SizeSquared2D() > MinHorizontalDirectionSquared;
+	double DeltaYaw = bHasHorizontalHeading ? FRotator::NormalizeAxis(DesiredRot.Yaw - ReferenceRot.Yaw) : 0.0;
+	double DeltaPitch = FRotator::NormalizeAxis(DesiredRot.Pitch - ReferenceRot.Pitch);
+	if (bRemoveCollisionRotation)
+	{
+		const FRotator CollisionDelta = (FinalRotation - RawRotation).GetNormalized();
+		DeltaYaw = FRotator::NormalizeAxis(DeltaYaw - CollisionDelta.Yaw);
+		DeltaPitch = FRotator::NormalizeAxis(DeltaPitch - CollisionDelta.Pitch);
+	}
+	FRotator Result = FinalRotation;
+	Result.Yaw = FRotator::NormalizeAxis(Result.Yaw + DeltaYaw * Weight);
+	Result.Pitch = FMath::Clamp(Result.Pitch + DeltaPitch * Weight, double(Frame.MinPitch), double(Frame.MaxPitch));
 	return Result;
 }

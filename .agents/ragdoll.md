@@ -26,7 +26,7 @@
 - FRagdollBodyReference 包含 Session/MovementRevision/Sequence、服务端采样时间、Move 时间戳、认可 pelvis/同帧胶囊位置、物理 pelvis 线速度、朝向/正反面/Issue。Velocity 当前来自接受输入的物理速度并限幅，已不再是胶囊跟随速度；GA 仍直接读取身体线/角速度判稳定。
 - 参照沿 CMC 属性及 Packed MoveResponse 发布；成功移动使用 ApprovedPelvis = InputPelvis + ActualCapsule - RequestedCapsule，扣回跟随限制未达到的位移。线上 CapsuleLocation + PelvisOffset 防独立量化漂移。Move 结果供响应消费，属性心跳不超过 0.05 秒及 MaxTargetAge/2；实际送达受网络调度影响，不保证固定 20 Hz，不新增逐 Tick Reliable RPC。
 - getter 按当前 Session/Phase/Mode、MovementRevision/Sequence、时效和服务端时钟返回本地世界坐标。早到参照缓存但不启动生命周期；坏样本/失效参照不得牵引身体。MaxTargetAge 默认 0.25 秒，断流清速度并发布 Expired。
-- Actor/胶囊位置、速度、模式仍走 CMC/Character/FastShared；FSharedRepMovement 不含专门的 Ragdoll 快照/身体参照，且只供 Simulated，不能代替 Autonomous MoveResponse。协议布局更改后服务端与客户端须同版并重启。
+- Actor/胶囊位置、速度、模式仍走 CMC/Character/FastShared；`FIMGSharedRepMovement`（FastShared 网络容器，原名沿 Lyra 的 `FSharedRepMovement`，2026-12-02 按本工程命名规则改名）不含专门的 Ragdoll 快照/身体参照，且只供 Simulated，不能代替 Autonomous MoveResponse。协议布局更改后服务端与客户端须同版并重启。
 
 ## 入场 Pose、速度与身体平滑
 
@@ -125,7 +125,7 @@
 ## 诊断入口
 
 - `Attempting to move a fully simulated skeletal mesh ... Please use the Teleport flag` 出自引擎 `Components/SkeletalMeshComponent.cpp::MoveComponentImpl` 的编辑器警告：检查根 BodyInstance 正在模拟、Teleport=None 且未带 MOVECOMP_SkipPhysicsMove，并没有检查 PhysicsTransformUpdateMode。相反，`SkeletalMeshComponentPhysics.cpp::IsSimulatingPhysics(NAME_None)` 在 ComponentTransformIsKinematic 下返回 false。因此默认 PhysicalAnimation 的“组件由CMC驱动、根刚体仍模拟”配置也可能命中，不能按文字断定组件已经由物理接管或全身都在模拟。
-- 本工程在现有 `IMGCharacter.h/.cpp` 定义 `UIMGCharacterMeshComponent`，由 `AIMGCharacter` 的 Mesh 默认子对象使用。其 MoveComponentImpl 仅在 ComponentTransformIsKinematic、根刚体正在模拟且 Teleport=None 时补 MOVECOMP_SkipPhysicsMove，移动组件目标参考系并保留模拟身体的世界姿势/速度；其余标志、扫掠和原生返回值继续转交父类。覆盖 CMC 普通/RootMotion 网络平滑等调用路径，不复制两套 CMC 插值，也不屏蔽警告或更改刚体模拟标志。显式传送和 SimulationUpatesComponentTransform 自由身体继续沿原生处理；后者若再报警仍须检查真实非法移动。新增原生子对象类型须正常构建并重启编辑器，不能拿旧 PIE 实例验证新类型。
+- 本工程在 `Character/IMGCharacterMeshComponent.h/.cpp` 定义 `UIMGCharacterMeshComponent`（独立于 `AIMGCharacter` 的头，避免主 Mesh 类型把 Ragdoll 调用点绑到角色类头），由 `AIMGCharacter` 的 Mesh 默认子对象使用。其 MoveComponentImpl 仅在 ComponentTransformIsKinematic、根刚体正在模拟且 Teleport=None 时补 MOVECOMP_SkipPhysicsMove，移动组件目标参考系并保留模拟身体的世界姿势/速度；其余标志、扫掠和原生返回值继续转交父类。覆盖 CMC 普通/RootMotion 网络平滑等调用路径，不复制两套 CMC 插值，也不屏蔽警告或更改刚体模拟标志。显式传送和 SimulationUpatesComponentTransform 自由身体继续沿原生处理；后者若再报警仍须检查真实非法移动。新增原生子对象类型须正常构建并重启编辑器，不能拿旧 PIE 实例验证新类型。
 - 默认 PhysicalAnimation 的瞬转/倒地一帧错向，先按[动画时序诊断](animation.md#物理混合offsetrootbone-与外观姿势时序)区分胶囊、主Mesh目标、主身体和可见Part；检查生产/消费阶段后再调参。
 - IMG.Movement.NetDiagnostics 1 对照 RagdollAdmission、RagdollFirstMove 与 Correction 的 Move/Session/ACK；级别 2 增加 RagdollFollow 的物理目标、身体速度与胶囊速度。普通自主端 MeshOffset 的诊断仍见 [普通移动](locomotion.md)。
 - Log LogIMG Verbose 查看 Ragdoll Entry 的 Role/Session、PhysicsPoseError、Fresh/Reference、初始平移/速度及胶囊/Mesh/pelvis 朝向，另有 State/ExitRejected；Log LogIMGAbilitySystem Verbose 查看 RagdollGA 与 Montage 前置等待原因。数值异常须结合角色、时间、会话与真实表现核对，日志名称不证明因果。

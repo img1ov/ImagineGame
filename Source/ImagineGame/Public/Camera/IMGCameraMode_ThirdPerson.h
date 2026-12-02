@@ -159,6 +159,7 @@ protected:
 	FIMGCameraRotationDampingState RotationDampingState;
 	TWeakObjectPtr<const AActor> CachedViewTarget;
 	TWeakObjectPtr<const APlayerController> CachedViewController;
+	TWeakObjectPtr<const APlayerController> CachedViewingController;
 
 	// Storage is reused, but raw query results are cleared before leaving BuildCollisionRequest.
 	TArray<const AActor*> CollisionIgnoredScratch;

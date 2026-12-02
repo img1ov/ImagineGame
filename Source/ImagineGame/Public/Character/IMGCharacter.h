@@ -2,7 +2,6 @@
 #pragma once
 
 #include "ModularCharacter.h"
-#include "Components/SkeletalMeshComponent.h"
 #include "AbilitySystemInterface.h"
 #include "GameplayCueInterface.h"
 #include "GameplayTagAssetInterface.h"
@@ -25,22 +24,6 @@ struct FFrame;
 struct FGameplayTag;
 struct FGameplayTagContainer;
 
-/** Character-owned target frame; per-body simulation does not own this component's movement. */
-UCLASS(MinimalAPI)
-class UIMGCharacterMeshComponent : public USkeletalMeshComponent
-{
-	GENERATED_BODY()
-
-public:
-	/** Publish the existing pose in a new component frame without evaluating animation or moving bodies. */
-	UE_API void RebaseFinalizedPose(const FTransform& PreviousComponentTransform, const FPoseSnapshot* Snapshot = nullptr);
-
-protected:
-	UE_API virtual bool MoveComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,
-		FHitResult* OutHit, EMoveComponentFlags MoveFlags, ETeleportType Teleport) override;
-};
-
-
 /**
  * FIMGReplicatedAcceleration: Compressed representation of acceleration
  */
@@ -61,14 +44,14 @@ struct FIMGReplicatedAcceleration
 
 /** The type we use to send FastShared movement updates. */
 USTRUCT()
-struct FSharedRepMovement
+struct FIMGSharedRepMovement
 {
 	GENERATED_BODY()
 
-	FSharedRepMovement();
+	FIMGSharedRepMovement();
 
 	bool FillForCharacter(ACharacter* Character);
-	bool Equals(const FSharedRepMovement& Other, ACharacter* Character) const;
+	bool Equals(const FIMGSharedRepMovement& Other, ACharacter* Character) const;
 
 	bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess);
 
@@ -89,7 +72,7 @@ struct FSharedRepMovement
 };
 
 template<>
-struct TStructOpsTypeTraits<FSharedRepMovement> : public TStructOpsTypeTraitsBase2<FSharedRepMovement>
+struct TStructOpsTypeTraits<FIMGSharedRepMovement> : public TStructOpsTypeTraitsBase2<FIMGSharedRepMovement>
 {
 	enum
 	{
@@ -173,9 +156,9 @@ public:
 	//~End of IActTeamAgentInterface interface
 
 	UFUNCTION(NetMulticast, unreliable)
-	UE_API void FastSharedReplication(const FSharedRepMovement& SharedRepMovement);
+	UE_API void FastSharedReplication(const FIMGSharedRepMovement& SharedRepMovement);
 
-	FSharedRepMovement LastSharedReplication;
+	FIMGSharedRepMovement LastSharedReplication;
 	UE_API virtual bool UpdateSharedReplication();
 
 protected:

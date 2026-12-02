@@ -37,7 +37,7 @@
 
 ## 自主代理表现与排查
 
-- 角色主 Mesh 使用 `UIMGCharacterMeshComponent`（声明/实现位于 `IMGCharacter.h/.cpp`）；它只适配运动学组件参考系移动与逐体模拟的边界，不改 CMC 预测、ACK、SavedMove、纠偏容差或网络平滑倍率。普通非传送移动不牵引模拟刚体，物理/动画仍在既有 PrePhysics 链更新目标；明确传送保持原语义。细节见[Ragdoll 诊断](ragdoll.md#诊断入口)。
+- 角色主 Mesh 使用 `UIMGCharacterMeshComponent`（声明/实现位于 `Character/IMGCharacterMeshComponent.h/.cpp`，与 `AIMGCharacter` 分开）；它只适配运动学组件参考系移动与逐体模拟的边界，不改 CMC 预测、ACK、SavedMove、纠偏容差或网络平滑倍率。普通非传送移动不牵引模拟刚体，物理/动画仍在既有 PrePhysics 链更新目标；明确传送保持原语义。细节见[Ragdoll 诊断](ragdoll.md#诊断入口)。
 
 - 默认 PhysicalAnimation 的接入边界：`GetAutonomousSmoothingMesh` 允许组件保持 `ComponentTransformIsKinematic` 的逐体模拟（真正由模拟反写组件的 Mesh 仍排除）。纯动画与默认身体统一在 `CMC::TickComponent` 尾部应用 `ApplyAutonomousMeshOffset()`（位于动画评估、PhysicsControl 目标更新与物理求解之前），下一帧移动前以 `SkipPhysicsUpdate` 撤销；Mesh、PhysicsControl 世界目标、可见 Part 与第三人称相机共处同一平滑坐标系，消除原先 PostPhysics 阶段与 `MOVECOMP_SkipPhysicsMove` 叠加造成的双倍偏移。此阶段扩展仍需构建后的自主代理联机回归。
 - 拥有者纠偏时胶囊立即采用权威位置和速度，再重放 SavedMove。模拟代理插值参数不控制这条链。CMC 仅在本地自主代理的普通地面/下落移动以及兼容模式下的 `MOVE_Flying`/动画 Root Motion 纠偏中，以首个已接受纠偏前到重放后的**净位移**补偿网格。普通移动净纠偏不超过 200 cm 时反向补偿完整三维分量，40 cm 以内时间常数 0.08 s、40～200 cm 连续增至 0.14 s；`MOVE_Flying` / 兼容同模式 `bRootMotionMontageCorrection` 使用更紧的 80 cm 上限与 0.06～0.10 s 时间常数。超限清空表现补偿，不改变权威位置、速度和 SavedMove 重放。移动 Tick 前撤销、后应用；第三人称相机通过 GetAutonomousCorrectionOffset 读取同一三维偏移，接在相对视点过渡之后，不另养纠偏历史。瞬移、`bRootMotionSourceCorrection`、模式不兼容的 Root Motion 纠偏、Ragdoll、网格更换和停用清理。

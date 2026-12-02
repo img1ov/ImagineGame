@@ -4,7 +4,7 @@
 #include "IMGCameraShake.generated.h"
 
 UENUM()
-enum class EIMGCameraShakeWaveform : uint8 { Sine, DampedSine };
+enum class EIMGCameraShakeWaveform : uint8 { Sine, DampedSine, PerlinNoise };
 
 UENUM()
 enum class EIMGCameraShakeCurve : uint8

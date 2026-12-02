@@ -2,6 +2,7 @@
 #include "Character/Ragdoll/IMGRagdollMeshState.h"
 
 #include "Character/IMGCharacter.h"
+#include "Character/IMGCharacterMeshComponent.h"
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Cosmetics/IMGPawnComponent_CharacterParts.h"

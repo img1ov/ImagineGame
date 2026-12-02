@@ -434,9 +434,9 @@ void UIMGReplicationGraph::InitGlobalActorClassSettings()
 	SetClassInfo(ACharacter::StaticClass(), CharacterClassRepInfo);
 
 	{
-		// Sanity check our FSharedRepMovement type has the same quantization settings as the default character.
+		// Sanity check our FIMGSharedRepMovement type has the same quantization settings as the default character.
 		FRepMovement DefaultRepMovement = AIMGCharacter::StaticClass()->GetDefaultObject<AIMGCharacter>()->GetReplicatedMovement(); // Use the same quantization settings as our default replicatedmovement
-		FSharedRepMovement SharedRepMovement;
+		FIMGSharedRepMovement SharedRepMovement;
 		ensureMsgf(SharedRepMovement.RepMovement.LocationQuantizationLevel == DefaultRepMovement.LocationQuantizationLevel, TEXT("LocationQuantizationLevel mismatch. %d != %d"), (uint8)SharedRepMovement.RepMovement.LocationQuantizationLevel, (uint8)DefaultRepMovement.LocationQuantizationLevel);
 		ensureMsgf(SharedRepMovement.RepMovement.VelocityQuantizationLevel == DefaultRepMovement.VelocityQuantizationLevel, TEXT("VelocityQuantizationLevel mismatch. %d != %d"), (uint8)SharedRepMovement.RepMovement.VelocityQuantizationLevel, (uint8)DefaultRepMovement.VelocityQuantizationLevel);
 		ensureMsgf(SharedRepMovement.RepMovement.RotationQuantizationLevel == DefaultRepMovement.RotationQuantizationLevel, TEXT("RotationQuantizationLevel mismatch. %d != %d"), (uint8)SharedRepMovement.RepMovement.RotationQuantizationLevel, (uint8)DefaultRepMovement.RotationQuantizationLevel);

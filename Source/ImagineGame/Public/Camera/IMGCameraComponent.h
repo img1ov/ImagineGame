@@ -4,10 +4,12 @@
 #include "Camera/CameraComponent.h"
 #include "GameFramework/Actor.h"
 #include "Camera/IMGCameraCollision.h"
-#include "UObject/ObjectKey.h"
+#include "Camera/IMGCameraShakeInstance.h"
 
 #include "IMGCameraComponent.generated.h"
 
+class APlayerCameraManager;
+class APlayerController;
 class UCanvas;
 class UIMGCameraMode;
 class UIMGCameraModeStack;
@@ -93,6 +95,29 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "IMG|Camera")
 	void ResetInterpolation();
 
+	/** Scopes the local PlayerCameraManager currently evaluating this camera component. */
+	class FScopedViewCameraManager
+	{
+	public:
+		FScopedViewCameraManager(UIMGCameraComponent& InCamera, const APlayerCameraManager* InCameraManager);
+		~FScopedViewCameraManager();
+
+		FScopedViewCameraManager(const FScopedViewCameraManager&) = delete;
+		FScopedViewCameraManager& operator=(const FScopedViewCameraManager&) = delete;
+
+	private:
+		TWeakObjectPtr<UIMGCameraComponent> Camera;
+		TWeakObjectPtr<const APlayerCameraManager> PreviousManager;
+	};
+
+	void NotifyViewTargetActivated(const APlayerCameraManager* CameraManager, bool bIsCameraCut);
+	void NotifyViewTargetEnded(const APlayerCameraManager* CameraManager);
+
+	const APlayerCameraManager* GetViewingCameraManager() const;
+	const APlayerController* GetViewingPlayerController() const;
+	bool IsGameCameraCutThisFrame() const;
+	bool IsActiveViewTarget() const;
+
 	virtual void NotifyCameraCut() override;
 	virtual void Activate(bool bReset = false) override;
 	virtual void Deactivate() override;
@@ -109,9 +134,10 @@ protected:
 	void ResolveCollision(float DeltaTime, const FIMGCameraModeView& CameraModeView, FMinimalViewInfo& DesiredView);
 	void UpdateCameraShakes(float DeltaTime, const FIMGCameraModeView& CameraModeView, FMinimalViewInfo& DesiredView);
 	void SynchronizeCameraShakeContext();
+	void ResetShakeContext();
+	void PruneActiveViewManagers();
 	void DiscardCameraShakesBeforeCurrentFrame();
 	bool CanAcceptCameraShakeRequests() const;
-	void RemoveCameraShake(UIMGCameraShakeInstance* Shake);
 	UIMGCameraShakeInstance* CreateCameraShake(const UIMGCameraShakeDefinition* Definition, UObject* SourceOwner,
 		TOptional<FVector> SourceLocation, bool bContinuous, float AmplitudeScale, float FrequencyScale);
 
@@ -122,14 +148,16 @@ protected:
 	TObjectPtr<UIMGCameraModeStack> CameraModeStack;
 
 	UPROPERTY(Transient)
-	TArray<TObjectPtr<UIMGCameraShakeInstance>> CameraShakes;
-	// Cooldowns outlive finished instances without retaining their configuration assets.
-	TMap<TObjectKey<const UIMGCameraShakeDefinition>, double> LastShakeStartTimes;
+	FIMGCameraShakePlayer ShakePlayer;
 
 	TWeakObjectPtr<const AActor> ShakeTarget;
 	TWeakObjectPtr<const AActor> ShakeController;
-	TOptional<FVector> ShakeReferenceLocation;
+	TWeakObjectPtr<const AActor> ShakeViewerController;
 	uint64 LastShakeCutFrame = MAX_uint64;
+
+	// Local PlayerCameraManagers currently rendering this camera (ViewTarget or PendingViewTarget).
+	TArray<TWeakObjectPtr<const APlayerCameraManager>, TInlineAllocator<2>> ActiveViewManagers;
+	TWeakObjectPtr<const APlayerCameraManager> EvaluatingCameraManager;
 
 	// Offset applied to the field of view.  The offset is only for one frame, it gets cleared once it is applied.
 	float FieldOfViewOffset;
@@ -140,6 +168,7 @@ protected:
 	TWeakObjectPtr<const AActor> CollisionTarget;
 	TWeakObjectPtr<const AActor> CollisionAnchor;
 	TWeakObjectPtr<const AActor> CollisionController;
+	TWeakObjectPtr<const AActor> CollisionViewerController;
 	ECollisionChannel CollisionTraceChannel = ECC_Camera;
 	bool bCollisionTraceComplex = false;
 	mutable float LastCollisionDebugTime = -MAX_flt;

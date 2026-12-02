@@ -1,6 +1,7 @@
 #include "Character/Ragdoll/IMGRagdollComponent.h"
 
 #include "Character/IMGCharacter.h"
+#include "Character/IMGCharacterMeshComponent.h"
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 

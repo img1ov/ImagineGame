@@ -5,7 +5,6 @@
 #include "Camera/IMGCameraComponent.h"
 #include "Camera/IMGCameraMode.h"
 #include "Character/IMGCharacterMovementComponent.h"
-#include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -301,6 +300,7 @@ void UIMGCameraMode_ThirdPerson::OnActivation()
 	ResetPelvisOffset();
 	CachedViewTarget.Reset();
 	CachedViewController.Reset();
+	CachedViewingController.Reset();
 }
 
 void UIMGCameraMode_ThirdPerson::OnDeactivation()
@@ -309,6 +309,7 @@ void UIMGCameraMode_ThirdPerson::OnDeactivation()
 	ResetPelvisOffset();
 	CachedViewTarget.Reset();
 	CachedViewController.Reset();
+	CachedViewingController.Reset();
 	LocationDampingState.Reset();
 	ResetViewpoint();
 	Super::OnDeactivation();
@@ -316,19 +317,25 @@ void UIMGCameraMode_ThirdPerson::OnDeactivation()
 
 void UIMGCameraMode_ThirdPerson::UpdateForTarget()
 {
+	const UIMGCameraComponent* CameraComponent = GetIMGCameraComponent();
 	const AActor* TargetActor = GetTargetActor();
 	const APawn* TargetPawn = Cast<APawn>(TargetActor);
 	const APlayerController* CandidateController = TargetPawn ? TargetPawn->GetController<APlayerController>() : nullptr;
 	const APlayerController* Controller = IsValid(CandidateController) && !CandidateController->IsActorBeingDestroyed() ? CandidateController : nullptr;
+	const APlayerController* ViewingController = CameraComponent ? CameraComponent->GetViewingPlayerController() : Controller;
 	const TWeakObjectPtr<const AActor> CurrentTarget(TargetActor);
 	const TWeakObjectPtr<const APlayerController> CurrentController(Controller);
-	if (!CachedViewTarget.HasSameIndexAndSerialNumber(CurrentTarget) || !CachedViewController.HasSameIndexAndSerialNumber(CurrentController)
-		|| (Controller && Controller->PlayerCameraManager && Controller->PlayerCameraManager->bGameCameraCutThisFrame))
+	const TWeakObjectPtr<const APlayerController> CurrentViewingController(ViewingController);
+	if (!CachedViewTarget.HasSameIndexAndSerialNumber(CurrentTarget)
+		|| !CachedViewController.HasSameIndexAndSerialNumber(CurrentController)
+		|| !CachedViewingController.HasSameIndexAndSerialNumber(CurrentViewingController)
+		|| (CameraComponent && CameraComponent->IsGameCameraCutThisFrame()))
 	{
 		bResetInterpolation = true;
 	}
 	CachedViewTarget = CurrentTarget;
 	CachedViewController = CurrentController;
+	CachedViewingController = CurrentViewingController;
 }
 
 void UIMGCameraMode_ThirdPerson::DrawDebug(UCanvas* Canvas) const

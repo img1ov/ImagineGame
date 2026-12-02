@@ -6,6 +6,9 @@
 
 namespace
 {
+	// FMath::PerlinNoise1D repeats every 256 units; wrapping preserves float precision over long continuous shakes.
+	constexpr double PerlinNoisePeriod = 256.0;
+
 	double SlowIn(double T) { return 1.0 - FMath::Cos(T * UE_HALF_PI); }
 	double SlowOut(double T) { return FMath::Sin(T * UE_HALF_PI); }
 	double SlowInOut(double T) { return 0.5 * (1.0 - FMath::Cos(T * UE_PI)); }
@@ -88,7 +91,7 @@ bool FIMGCameraShakeOscillatorSettings::IsValid() const
 		&& FMath::IsFinite(Frequency) && Frequency >= 0.f && Frequency <= 100.f
 		&& FMath::IsFinite(Phase) && Phase >= -1.f && Phase <= 1.f
 		&& FMath::IsFinite(Decay) && Decay >= 0.f && Decay <= 40.f
-		&& (Waveform == EIMGCameraShakeWaveform::Sine || Waveform == EIMGCameraShakeWaveform::DampedSine)
+		&& uint8(Waveform) <= uint8(EIMGCameraShakeWaveform::PerlinNoise)
 		&& (!bUseEnvelope || Envelope.IsValid());
 }
 
@@ -156,7 +159,9 @@ void FIMGCameraShakeState::Start(const FIMGCameraShakeSettings& Settings, int32 
 	for (int32 Index = 0; Index < Count; ++Index)
 	{
 		const auto& Component = Settings.Components[Index];
-		Oscillators[Index].Angle = (Component.Phase < 0.f ? Random.GetFraction() : Component.Phase) * UE_TWO_PI;
+		const double InitialFraction = Component.Phase < 0.f ? double(Random.GetFraction()) : double(Component.Phase);
+		Oscillators[Index].Angle = Component.Waveform == EIMGCameraShakeWaveform::PerlinNoise
+			? InitialFraction * PerlinNoisePeriod : InitialFraction * UE_TWO_PI;
 		if (Component.bUseEnvelope) { StartEnvelope(Oscillators[Index].Envelope, Component.Envelope, 0.0); }
 	}
 }
@@ -267,15 +272,24 @@ void FIMGCameraShakeState::Update(float DeltaTime, float FrequencyScale, const F
 			if (Oscillators[Index].Envelope.Phase == EPhase::Stopped) { continue; }
 		}
 		bHasActiveComponent = true;
-		Oscillators[Index].Angle = FMath::Fmod(Oscillators[Index].Angle + UE_TWO_PI * double(Component.Frequency) * EffectiveFrequencyScale * DeltaTime, double(UE_TWO_PI));
-		double Wave = FMath::Sin(Oscillators[Index].Angle);
-		if (Component.Waveform == EIMGCameraShakeWaveform::DampedSine)
+		double Wave = 0.0;
+		if (Component.Waveform == EIMGCameraShakeWaveform::PerlinNoise)
 		{
-			Wave = 0.0;
-			if (Component.Frequency > UE_SMALL_NUMBER)
+			Oscillators[Index].Angle = FMath::Fmod(Oscillators[Index].Angle + double(Component.Frequency) * EffectiveFrequencyScale * DeltaTime, PerlinNoisePeriod);
+			Wave = double(FMath::PerlinNoise1D(float(Oscillators[Index].Angle)));
+		}
+		else
+		{
+			Oscillators[Index].Angle = FMath::Fmod(Oscillators[Index].Angle + UE_TWO_PI * double(Component.Frequency) * EffectiveFrequencyScale * DeltaTime, double(UE_TWO_PI));
+			Wave = FMath::Sin(Oscillators[Index].Angle);
+			if (Component.Waveform == EIMGCameraShakeWaveform::DampedSine)
 			{
-				Oscillators[Index].DecayAngle = FMath::Fmod(Oscillators[Index].DecayAngle + UE_TWO_PI * EffectiveFrequencyScale * DeltaTime / Component.Frequency, double(UE_TWO_PI));
-				Wave = FMath::Sin(Oscillators[Index].Angle) * FMath::Exp(-Component.Decay * (0.5 + 0.5 * FMath::Sin(Oscillators[Index].DecayAngle)));
+				Wave = 0.0;
+				if (Component.Frequency > UE_SMALL_NUMBER)
+				{
+					Oscillators[Index].DecayAngle = FMath::Fmod(Oscillators[Index].DecayAngle + UE_TWO_PI * EffectiveFrequencyScale * DeltaTime / Component.Frequency, double(UE_TWO_PI));
+					Wave = FMath::Sin(Oscillators[Index].Angle) * FMath::Exp(-Component.Decay * (0.5 + 0.5 * FMath::Sin(Oscillators[Index].DecayAngle)));
+				}
 			}
 		}
 		OutValues[Index] = (Component.Amplitude * Wave + Component.DCOffset) * OverallEnvelope.Level * Oscillators[Index].Envelope.Level;

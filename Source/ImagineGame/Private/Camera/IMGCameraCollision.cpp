@@ -508,14 +508,18 @@ void SolveOcclusionAndOrbitSearch(FSolveContext& Context)
 	{
 		Context.State.ReorientationVelocity = FVector2D::ZeroVector;
 	}
-	const FQuat OrbitOffset = Context.State.AutomaticOrbitOffset.Quaternion();
-	Context.DesiredLocation = Context.Root + OrbitOffset.RotateVector(Context.Input.Location - Context.Root);
-	Context.Result.DesiredLocation = Context.DesiredLocation;
+	Context.DesiredLocation = Context.Input.Location;
 	if (!Context.State.AutomaticOrbitOffset.IsNearlyZero())
 	{
-		Context.Result.Rotation = (OrbitOffset * Context.Input.Rotation.Quaternion()).Rotator();
-		Context.Result.Rotation.Pitch = FMath::ClampAngle(Context.Result.Rotation.Pitch, MinPitch, MaxPitch);
+		FRotator AdjustedRotation = Context.Input.Rotation;
+		AdjustedRotation.Yaw = FRotator::NormalizeAxis(AdjustedRotation.Yaw + Context.State.AutomaticOrbitOffset.Yaw);
+		AdjustedRotation.Pitch = FMath::Clamp(AdjustedRotation.Pitch + Context.State.AutomaticOrbitOffset.Pitch,
+			double(MinPitch), double(MaxPitch));
+		const FQuat OrbitDelta = AdjustedRotation.Quaternion() * Context.Input.Rotation.Quaternion().Inverse();
+		Context.DesiredLocation = Context.Root + OrbitDelta.RotateVector(Context.Input.Location - Context.Root);
+		Context.Result.Rotation = AdjustedRotation;
 	}
+	Context.Result.DesiredLocation = Context.DesiredLocation;
 	const FVector Ray = Context.DesiredLocation - Context.Root;
 	Context.DesiredDistance = Ray.Size();
 	Context.Outward = Ray.GetSafeNormal();

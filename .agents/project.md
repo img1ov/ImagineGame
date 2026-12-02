@@ -5,7 +5,7 @@
 ## 工程方向与参考源码
 
 - UE 5.8；Gameplay 核心用 C++，蓝图用于配置、装配、转发及明确保留的移动计算；暂不接脚本。
-- 命名按职责区分：项目专有类型用 `IMG`；通用概念遵循 UE 类型前缀及同目录风格，不因定义在本工程就机械添加 `IMG`，例如步态枚举用 `EGait`，不用 `EIMGGait`。不沿用参考项目的专有名称或前缀，不为统一前缀批量重命名既有类型。
+- 命名按职责区分：项目专有类型用 `IMG`；通用概念遵循 UE 类型前缀及同目录风格，不因定义在本工程就机械添加 `IMG`，例如步态枚举用 `EGait`，不用 `EIMGGait`。不沿用参考项目的专有名称或前缀，不为统一前缀批量重命名既有类型。已验证实例：Lyra 迁入的 FastShared 网络容器原为 `FSharedRepMovement`（引擎无同名类型），2026-12-02 改为 `FIMGSharedRepMovement`，与同头的 `FIMGReplicatedAcceleration` 一致；`/Script/ImagineGame.*` 反射名随类型改名，该结构非 `BlueprintType`、只作 RPC 参数与 C++ 成员，故未做 Redirect。
 - `Source/ImagineGame` 为共享运行时，`Source/ImagineEditor` 为编辑器模块；`Plugins/GameFeatures/ShooterCore/Source/ShooterCoreRuntime` 放射击玩法派生规则并依赖 ImagineGame，共享层不反向依赖玩法。
 - `ImagineGame` 与 `ImagineEditor` 按文件类型统一目录：`.h` 放 `Public`，`.cpp` 放 `Private`，配对文件保留相同相对路径；include 从所属模块 `Public` 根写起，不依赖 Private 同目录搜索或写 `Private/...`。内部算法和调试头也遵守此布局，跨模块导出仍按实际调用需求设置。
 - 新规则先核对所有者、权限、复制与生命周期；共享机制扩展核心职责，玩法规则放对应 Game Feature。
@@ -13,6 +13,16 @@
 - Lyra 参考：`D:/Application/UnrealProjects/LyraStarterGame`（已核对本地源码）。核心源码保留本工程移动、Bot、Traversal 扩展；TopDownArena、LyraExtTool、自动化示例与发布脚本未迁入。文件对应不代表行为一致。
 - GTA 参考当前位于 `C:/Application/gta5/src/dev_ng/game`，工程导航见 `C:/Application/gta5/AGENTS.md`；引擎侧 IK 在 `src/dev_ng/rage/base/src/crbody/iksolver.*`，NaturalMotion 行为在 `src/dev_ng/rage/naturalmotion/src/rockstar`。2026-12-01 已按用户提供的位置回读源码；此前记录的 `D:/Workspace/Learning/Sources/GTAV Source` 当前不存在。该源码快照用于静态对照，发行版配置另行验证；本工程保留 UE/GAS/CMC 网络体系。
 - UE 源码当前位于 `D:/Application/UnrealEngine/UE_5.8/Engine/Source`（2026-12-01 经 `Saved/Logs/ImagineGame.log` 与本地头文件回读确认，版本 5.8.4；此前记录的 `D:/Workspace/UnrealEngine/UE_5.8` 不存在）。GAS 在 `Engine/Plugins/Runtime/GameplayAbilities`，MotionWarping 在 `Engine/Plugins/Animation/MotionWarping`，PBIK 在 `Engine/Plugins/Experimental/FullBodyIK/Source/PBIK`。当前工程有 Game/Editor Target 和编辑器 Validator/ContentValidationCommandlet；独立 Client/Server、渠道 Target 按打包需求设计。
+
+## 生成 IDE 工程文件
+
+- 已验证（2026-12-02）：根目录 `ImagineGame.sln` 由 UBT 生成，命令为
+  `D:\Application\UnrealEngine\UE_5.8\Engine\Binaries\DotNET\UnrealBuildTool\UnrealBuildTool.exe -projectfiles -project="D:\Application\UnrealProjects\ImagineGame\ImagineGame.uproject" -game -progress`。
+  `-projectfiles` 等价于 `-Mode=GenerateProjectFiles`（`GlobalOptions.cs`）；`-game` 让解决方案落在工程根，`-engine` 在 5.8 已是空操作（`ProjectFileGenerator.cs` 的 `case "-ENGINE":` 注明不再需要）。生成只做模块/Target 规则解析与工程写出，不触发编译。
+- 已验证：一次生成同时写出 `ImagineGame.sln`、`ImagineGame.slnx`、`Automation_ImagineGame.sln/.slnx`，以及 `Intermediate/ProjectFiles/{ImagineGame,UE5}.vcxproj`、`.filters` 和 `Intermediate/Build/BuildRulesProjects/ImagineGameModuleRules`。游戏 vcxproj 聚合 `Source/ImagineGame`、`Source/ImagineEditor`、`Plugins/GameFeatures/ShooterCore` 的模块源码，路径相对 `Intermediate/ProjectFiles` 用 `..\..\` 回到工程根。全量生成约 10 秒，`UE5.vcxproj` 约 29 MB。
+- 已验证：本机仅装 VS 2026（18.10），UBT 默认解析为 `VisualStudio2026`，sln 头保持 `# Visual Studio Version 18`；生成器在格式不可用时会告警并回退默认（`VCProjectFileGenerator.SetupSupportedPlatformsAndConfigurations`），需要固定时加 `-ProjectFileFormat=VisualStudio2026`。生成日志在 UBT 的 `Log_GPF.txt` 与 `Saved/Logs/` 的自存副本；`.sln`/`.slnx`/`.code-workspace` 都在 `.gitignore` 中，不进版本库。
+- 已验证（2026-12-02 二次生成，新增 `Character/IMGCharacterMeshComponent` 后）：内容未变的工程文件不刷新时间戳，`ImagineGame.sln`/`.slnx` 保持旧时间，只有 `Intermediate/ProjectFiles/ImagineGame.vcxproj(.filters)` 与 `Automation_ImagineGame.sln` 被重写。因此确认新源文件是否进入 IDE 工程要看 vcxproj 的 `ClCompile`/`ClInclude` 条目，不能只看 `.sln` 时间戳；本次新 `.h`/`.cpp` 均已被收录。
+- VS Code 工作区（`ImagineGame.code-workspace`、`.vscode/`）走 `-VSCode` 格式，与 Visual Studio 生成互不覆盖，需要时单独生成。
 
 ## 编辑器资产搜索缓存诊断
 
