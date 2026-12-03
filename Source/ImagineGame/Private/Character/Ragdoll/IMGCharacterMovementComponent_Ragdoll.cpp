@@ -1,4 +1,5 @@
 #include "Character/IMGCharacterMovementComponent.h"
+#include "Character/Ragdoll/IMGRagdollDebug.h"
 
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -1295,6 +1296,19 @@ void UIMGCharacterMovementComponent::FinishRagdollMovement(
 
 	RagdollRuntime.ClearInput();
 	PublishRagdollMovementState();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(CharacterOwner.Get()))
+	{
+		IMGRagdollDebug::FScope Scope(CharacterOwner.Get(), IMGRagdollDebug::EPhase::Lifecycle);
+		IMGRagdollDebug::Event(CharacterOwner.Get(), TEXT("MovementFinished"),
+			FString::Printf(TEXT("Session=%u Reason=%s KeepPlacement=%d"),
+				ActiveRagdollState.Session,
+				*StaticEnum<ERagdollEndReason>()->GetNameStringByValue(static_cast<int64>(Reason)),
+				bKeepPlacement ? 1 : 0),
+			Reason == ERagdollEndReason::Interrupted || Reason == ERagdollEndReason::Unavailable,
+			IMGRagdollDebug::EStage::Movement);
+	}
+#endif
 
 	if (bLeaveMode && IsRagdollMovementMode())
 	{
@@ -1392,6 +1406,19 @@ void UIMGCharacterMovementComponent::ReceiveRagdollMovementState(const FRagdollR
 	{
 		return;
 	}
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(CharacterOwner.Get()))
+	{
+		IMGRagdollDebug::FScope Scope(CharacterOwner.Get(), IMGRagdollDebug::EPhase::Replication);
+		IMGRagdollDebug::Event(CharacterOwner.Get(), TEXT("MovementStateReceived"),
+			FString::Printf(TEXT("Session=%u Rev=%u Phase=%s End=%s HasRecovery=%d Ext=%d"),
+				State.Session, State.Revision,
+				*StaticEnum<ERagdollPhase>()->GetNameStringByValue(static_cast<int64>(State.Phase)),
+				*StaticEnum<ERagdollEndReason>()->GetNameStringByValue(static_cast<int64>(State.EndReason)),
+				State.bHasRecovery ? 1 : 0, State.bExternalTransition ? 1 : 0),
+			false, IMGRagdollDebug::EStage::Network);
+	}
+#endif
 
 	if (State.Session != ActiveRagdollState.Session || State.Phase != ERagdollPhase::Simulating)
 	{

@@ -1,4 +1,5 @@
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "Character/Ragdoll/IMGRagdollDebug.h"
 #include "Character/Ragdoll/IMGRagdollMeshState.h"
 
 #include "Character/IMGCharacter.h"
@@ -445,6 +446,15 @@ void UIMGRagdollComponent::SetBodyIssue(ERagdollBodyIssue Issue)
 			*GetNameSafe(GetOwner()),
 			ActiveState.Session,
 			*StaticEnum<ERagdollBodyIssue>()->GetNameStringByValue(static_cast<int64>(Issue)));
+#if IMG_RAGDOLL_DEBUG_ENABLED
+		if (IMGRagdollDebug::IsObserving(GetOwner()))
+		{
+			IMGRagdollDebug::FScope Scope(GetOwner(), IMGRagdollDebug::EPhase::Lifecycle);
+			IMGRagdollDebug::Event(GetOwner(), TEXT("BodyIssue"),
+				StaticEnum<ERagdollBodyIssue>()->GetNameStringByValue(static_cast<int64>(Issue)),
+				true, IMGRagdollDebug::EStage::Body);
+		}
+#endif
 		OnRagdollBodyUnavailable.Broadcast(ActiveState.Session, Issue);
 	}
 }

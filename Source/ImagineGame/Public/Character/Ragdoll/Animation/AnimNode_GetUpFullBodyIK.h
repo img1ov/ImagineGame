@@ -17,8 +17,8 @@ struct FCollisionQueryParams;
  * Independent get-up slope alignment and local limb contact IK node.
  *
  * Stage A (Body): GTA5 CRootSlopeFixupIkSolver-style distance-gated 6-point terrain probing
- * applies a steady, bounded Pitch/Roll slope rotation around root with smooth attach/detach
- * blending and monotonic standing fade (no per-frame pelvis height pumping).
+ * applies bounded Pitch/Roll slope rotation around root plus damped pelvis height projection
+ * and uphill clearance protection, with smooth attach/detach blending and monotonic standing fade.
  * Stage B (Limbs): TraversalHandIK-style surface-local contact smoothing + analytical two-bone IK
  * with unweighted local rotation detach recovery (never pulls pelvis or spine).
  */
@@ -75,6 +75,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
 	FBoneReference PelvisBone;
 
+	/** Optional head bone included in zero-raycast slope clearance checks (prevents supine helmet/upper-back clipping). */
+	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
+	FBoneReference HeadBone;
+
 	/** Exactly six probe bones in GTA5 order: left/right clavicle, left/right thigh, left/right calf. */
 	UPROPERTY(EditAnywhere, Category = "Skeleton", meta = (NeverAsPin))
 	TArray<FBoneReference> GroundProbeBones;
@@ -114,6 +118,22 @@ public:
 	/** Maximum angular slew rate when the locked ground normal updates after root movement, in degrees per second. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", Units = "deg/s"))
 	float NormalTurnSpeed = 60.f;
+
+	/** Maximum upward pelvis offset along the ground normal to prevent sinking into uphill slopes or steps, in cm. Zero disables upward lift. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", ClampMax = "100", Units = "cm"))
+	float MaxPelvisLift = 45.f;
+
+	/** Maximum downward pelvis offset along the ground normal to settle a floating capsule bottom onto a slope, in cm. Keep small (~6 cm) so pelvis never presses into slopes; zero disables. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0", ClampMax = "100", Units = "cm"))
+	float MaxPelvisDrop = 6.f;
+
+	/** Exponential damping speed for pelvis height adjustments (1/seconds). Higher is snappier; zero follows immediately. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", meta = (NeverAsPin, ClampMin = "0"))
+	float PelvisHeightInterpSpeed = 12.f;
+
+	/** Minimum surface clearance preserved for pelvis, head, and hit probe bones (capped by each bone's authored height above root), in cm. */
+	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "40", Units = "cm"))
+	float MinBodyGroundClearance = 24.f;
 
 	/** Upper-body (clavicle) probe start distance opposite TraceDirection, in cm. Thighs use 0.75x and calves use 0.5x. */
 	UPROPERTY(EditAnywhere, Category = "Slope Alignment", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "1", Units = "cm"))
@@ -218,6 +238,14 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin))
 	FName RightSoleSocket = NAME_None;
 
+	/** Maximum 3D distance from the pre-IK foot sole to an accepted surface target, in cm (independent of MaxHandCorrectionDistance). */
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0.01", Units = "cm"))
+	float MaxFootCorrectionDistance = 35.f;
+
+	/** Minimum knee (mid-joint) height above the foot contact plane along the surface normal, in cm. Gently biases upright/kneeling knee pole upward (skipped when knee bends downward while prone); zero disables. */
+	UPROPERTY(EditAnywhere, Category = "Feet", AdvancedDisplay, meta = (NeverAsPin, ClampMin = "0", ClampMax = "25", Units = "cm"))
+	float KneeGroundClearance = 4.f;
+
 	// -------------------------------------------------------------------------
 	// Limb Contact & Analytical Two-Bone IK (TraversalHandIK Pattern)
 	// -------------------------------------------------------------------------
@@ -301,6 +329,7 @@ private:
 		float TraceDown = 0.f;
 		float Radius = 0.f;
 		float MaxCorrection = 0.f;
+		float MaxFootCorrection = 0.f;
 		float BreakDistance = 0.f;
 		float MinNormalDot = 0.f;
 		FVector Direction = FVector::ZeroVector;
@@ -488,6 +517,8 @@ private:
 			bWasAligned = false;
 			AttachElapsedTime = 0.f;
 			MinAutoSlopeWeight = 1.f;
+			SmoothedHeightOffset = 0.f;
+			bStandingComplete = false;
 		}
 
 		void ResetDetach()
@@ -495,6 +526,7 @@ private:
 			bDetaching = false;
 			DetachElapsedTime = 0.f;
 			DetachRotation = FQuat::Identity;
+			DetachOffsetWorld = FVector::ZeroVector;
 		}
 
 		TOptional<FVector> RootSampleWorld;
@@ -505,23 +537,27 @@ private:
 		double LastPlaneTime = -1.0;
 		float SlopeWeight = 0.f;
 		float MinAutoSlopeWeight = 1.f;
+		float SmoothedHeightOffset = 0.f;
 		float AttachElapsedTime = 0.f;
 		float DetachElapsedTime = 0.f;
 		float LastAppliedBlendWeight = 0.f;
 		FQuat LastAppliedRotation = FQuat::Identity;
 		FQuat DetachRotation = FQuat::Identity;
+		FVector LastAppliedOffsetWorld = FVector::ZeroVector;
+		FVector DetachOffsetWorld = FVector::ZeroVector;
 		uint64 LastSolveUpdate = MAX_uint64;
 		bool bHasProbeAnchor = false;
 		bool bHasPlane = false;
 		bool bWasAligned = false;
 		bool bDetaching = false;
+		bool bStandingComplete = false;
 	};
 
 	// Lifecycle & contact helpers (AnimNode_GetUpFullBodyIK.cpp)
 	void Reset();
 	FContactSettings MakeContactSettings() const;
 	bool UpdateContact(FLimbState& Limb, const UWorld& World, const FCollisionQueryParams& Params,
-	    const FVector& ContactWorld, double Now);
+	    const FVector& ContactWorld, double Now, bool bFoot);
 	void UpdateLimbContact(FLimbState& Limb, const USkeletalMeshComponent& Mesh, const FBoneReference& Bone,
 	    FName Socket, const FCollisionQueryParams& Params, double Now, bool bFoot = false);
 	void EvaluateRegionAlphas(const FComponentSpacePoseContext& Output);
@@ -539,16 +575,18 @@ private:
 	void EvaluateLimbIK(FComponentSpacePoseContext& Working, FLimbState& Limb, const FBoneReference& Bone,
 	    bool bIsFoot, float LimbAlpha, const FVector& ReferenceNormalWorld);
 	const TCHAR* DescribeLimbContact(const FLimbState& Limb) const;
-	void DrawLimbDebug(FAnimInstanceProxy& Proxy, const FLimbState& Limb, const TCHAR* Label, const FColor& SideColor) const;
+	void SubmitDebug(const AActor* Owner) const;
 
 	// Grounding helpers (AnimNode_GetUpFullBodyIK_Grounding.cpp)
 	void ProbeGround(const USkeletalMeshComponent& Mesh, const FCollisionQueryParams& Params, double Now);
 	void CaptureBodySamples(FComponentSpacePoseContext& Output);
+	float ComputeTargetPelvisHeightOffset(FComponentSpacePoseContext& Input, const FBoneContainer& Bones,
+	    const FTransform& ComponentToWorld, const FVector& RootWorld, const FVector& PelvisWorld, const FVector& Up,
+	    const FQuat& AppliedRotation, float SlopeWeight) const;
 	bool AlignBodyToSlope(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
 	    FQuat& OutAppliedRotation, FBoneTransform& OutPelvisTransform);
 	void BuildOutput(bool bHasBodyTransform, const FBoneTransform& PelvisTransform,
 	    TArray<FBoneTransform>& OutBoneTransforms) const;
-	void DrawGroundDebug(FComponentSpacePoseContext& Output) const;
 
 	// Region & grounding state
 	TArray<FBodyProbe> BodyProbes;
@@ -569,6 +607,7 @@ private:
 	FGraphTraversalCounter UpdateCounter;
 	double LastPreUpdateTime = -1.0;
 	uint64 AnimationUpdateCounter = 0;
+	uint64 LastPreUpdateAnimationCounter = 0;
 	float UpdateDeltaTime = 0.f;
-	int32 DebugDrawLevel = 0;
+	bool bDebugObserving = false;
 };

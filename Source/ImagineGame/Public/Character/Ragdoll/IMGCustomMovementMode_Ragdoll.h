@@ -54,7 +54,8 @@ private:
 	bool ResolveWalkableFloorPosition(
 		const UIMGCharacterMovementComponent& Movement, const FQuat& Rotation,
 		const FCollisionQueryParams& Query, const FCollisionResponseParams& Responses,
-		FVector& InOutPosition, ERagdollIssue& OutIssue) const;
+		FVector& InOutPosition, ERagdollIssue& OutIssue,
+		const FVector* CeilingReference = nullptr) const;
 	void NormalizeStance(UIMGCharacterMovementComponent& Movement);
 	bool GetBodyLocation(
 		const UIMGCharacterMovementComponent& Movement,

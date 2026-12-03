@@ -27,7 +27,7 @@ FText UIMGAnimGraphNode_GetUpFullBodyIK::GetTooltipText() const
 {
 	return LOCTEXT("Tooltip",
 	    "Independent get-up slope alignment and local limb contact IK. Body, Left Hand, Right Hand, and optional Feet have independent Float/Curve weights. "
-	    "GTA5-style distance-gated 6-point terrain probing applies steady root-pivot Pitch/Roll slope alignment with monotonic standing fade, "
+	    "GTA5-style distance-gated 6-point terrain probing applies bounded Pitch/Roll slope rotation with damped pelvis height projection and uphill clearance protection, "
 	    "paired with TraversalHandIK-style surface-local analytical two-bone limb contact IK. Keep Base Alpha at 1, place after the recovery pose/slot blend, "
 	    "and leave Foot Alpha at 0 when downstream FootPlacement handles feet. Use IMG.Ragdoll.DebugDraw 1 or 2 to inspect ground planes and limb contacts.");
 }
@@ -106,6 +106,10 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::ValidateAnimNodeDuringCompilation(USkele
 	ValidatePositive(TEXT("Body Attach Blend Time"), Node.BodyAttachBlendTime, true);
 	ValidatePositive(TEXT("Body Detach Blend Time"), Node.BodyDetachBlendTime, true);
 	ValidatePositive(TEXT("Normal Turn Speed"), Node.NormalTurnSpeed, true);
+	ValidateRange(TEXT("Max Pelvis Lift"), Node.MaxPelvisLift, 0.f, 100.f);
+	ValidateRange(TEXT("Max Pelvis Drop"), Node.MaxPelvisDrop, 0.f, 100.f);
+	ValidatePositive(TEXT("Pelvis Height Interp Speed"), Node.PelvisHeightInterpSpeed, true);
+	ValidateRange(TEXT("Min Body Ground Clearance"), Node.MinBodyGroundClearance, 0.f, 40.f);
 	ValidatePositive(TEXT("Body Trace Up Distance"), Node.BodyTraceUpDistance);
 	ValidatePositive(TEXT("Body Trace Down Distance"), Node.BodyTraceDownDistance);
 	ValidatePositive(TEXT("Body Trace Radius"), Node.BodyTraceRadius, true);
@@ -134,6 +138,8 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::ValidateAnimNodeDuringCompilation(USkele
 	}
 	ValidateRange(TEXT("Min Support Normal Dot"), Node.MinSupportNormalDot, 0.f, 1.f);
 	ValidatePositive(TEXT("Max Hand Correction Distance"), Node.MaxHandCorrectionDistance);
+	ValidatePositive(TEXT("Max Foot Correction Distance"), Node.MaxFootCorrectionDistance);
+	ValidateRange(TEXT("Knee Ground Clearance"), Node.KneeGroundClearance, 0.f, 25.f);
 	ValidatePositive(TEXT("Contact Break Distance"), Node.ContactBreakDistance);
 	if (FMath::IsFinite(Node.ContactBreakDistance) && FMath::IsFinite(Node.MaxHandCorrectionDistance) &&
 	    Node.ContactBreakDistance < Node.MaxHandCorrectionDistance)
@@ -205,6 +211,29 @@ void UIMGAnimGraphNode_GetUpFullBodyIK::ValidateAnimNodeDuringCompilation(USkele
 			ValidateDescendantEffector(Node.RightHand.BoneName, TEXT("Right Hand"), true);
 			ValidateDescendantEffector(Node.LeftFoot.BoneName, TEXT("Left Foot"), true);
 			ValidateDescendantEffector(Node.RightFoot.BoneName, TEXT("Right Foot"), true);
+			for (const TPair<FName, const TCHAR*> FootPair :
+			     {TPair<FName, const TCHAR*>(Node.LeftFoot.BoneName, TEXT("Left Foot")),
+			      TPair<FName, const TCHAR*>(Node.RightFoot.BoneName, TEXT("Right Foot"))})
+			{
+				const int32 FootIdx = Ref.FindBoneIndex(FootPair.Key);
+				const int32 MidIdx = FootIdx != INDEX_NONE ? Ref.GetParentIndex(FootIdx) : INDEX_NONE;
+				const int32 UpperIdx = MidIdx != INDEX_NONE ? Ref.GetParentIndex(MidIdx) : INDEX_NONE;
+				if (UpperIdx != INDEX_NONE && Ref.GetParentIndex(UpperIdx) != PelvisIdx)
+				{
+					MessageLog.Warning(*FString::Printf(
+					    TEXT("@@ %s bone '%s' resolves two-bone IK on '%s -> %s -> %s' instead of a direct child of Pelvis '%s'. "
+					         "Use the ankle/foot bone (e.g. foot_l/foot_r) and configure Sole Socket if ball contact is desired."),
+					    FootPair.Value, *FootPair.Key.ToString(),
+					    *Ref.GetBoneName(UpperIdx).ToString(), *Ref.GetBoneName(MidIdx).ToString(),
+					    *FootPair.Key.ToString(), *Node.PelvisBone.BoneName.ToString()), this);
+				}
+			}
+			if (!Node.HeadBone.BoneName.IsNone() && Ref.FindBoneIndex(Node.HeadBone.BoneName) == INDEX_NONE)
+			{
+				MessageLog.Warning(*FString::Printf(
+				    TEXT("@@ Head Bone '%s' does not exist on the target skeleton; head slope clearance will be skipped."),
+				    *Node.HeadBone.BoneName.ToString()), this);
+			}
 			for (int32 ProbeIdx = 0; ProbeIdx < Node.GroundProbeBones.Num(); ++ProbeIdx)
 			{
 				ValidateDescendantEffector(Node.GroundProbeBones[ProbeIdx].BoneName, TEXT("Ground Probe"), false);

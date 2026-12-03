@@ -1,4 +1,4 @@
-#include "Character/Traversal/IMGGameplayAbility_Traversal.h"
+#include "Character/Traversal/IMGGameplayAbility_ObstacleTraversal.h"
 
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
 #include "AbilitySystemComponent.h"
@@ -8,20 +8,20 @@
 #include "Character/IMGCharacter.h"
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Character/IMGHealthComponent.h"
-#include "Components/CapsuleComponent.h"
-#include "Components/PrimitiveComponent.h"
-#include "Components/SkeletalMeshComponent.h"
-#include "Engine/World.h"
-#include "MotionWarpingComponent.h"
 #include "Character/Traversal/IMGTraversalComponent.h"
 #include "Character/Traversal/IMGTraversalDetector.h"
 #include "Character/Traversal/IMGTraversalTargetData.h"
 #include "Character/Traversal/Execution/IMGTraversalPlacement.h"
 #include "Character/Traversal/Execution/IMGTraversalWarpWindows.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+#include "MotionWarpingComponent.h"
 
 #include "Character/Traversal/IMGTraversalDebug.h"
 
-#include UE_INLINE_GENERATED_CPP_BY_NAME(IMGGameplayAbility_Traversal)
+#include UE_INLINE_GENERATED_CPP_BY_NAME(IMGGameplayAbility_ObstacleTraversal)
 
 namespace
 {
@@ -34,7 +34,7 @@ bool CanUseTrackedSurface(const UPrimitiveComponent* Surface, const FIMGTraversa
 }
 } // namespace
 
-UIMGGameplayAbility_Traversal::UIMGGameplayAbility_Traversal(const FObjectInitializer& ObjectInitializer)
+UIMGGameplayAbility_ObstacleTraversal::UIMGGameplayAbility_ObstacleTraversal(const FObjectInitializer& ObjectInitializer)
     : Super(ObjectInitializer)
 {
 	InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
@@ -43,7 +43,7 @@ UIMGGameplayAbility_Traversal::UIMGGameplayAbility_Traversal(const FObjectInitia
 	bServerRespectsRemoteAbilityCancellation = false;
 }
 
-bool UIMGGameplayAbility_Traversal::ShouldLogTraversalEvent(bool bWarning) const
+bool UIMGGameplayAbility_ObstacleTraversal::ShouldLogTraversalEvent(bool bWarning) const
 {
 	bool bObserve = false;
 #if IMG_TRAVERSAL_DEBUG_ENABLED
@@ -52,7 +52,7 @@ bool UIMGGameplayAbility_Traversal::ShouldLogTraversalEvent(bool bWarning) const
 	return bObserve || (bWarning ? UE_LOG_ACTIVE(LogIMGTraversal, Warning) : UE_LOG_ACTIVE(LogIMGTraversal, Verbose));
 }
 
-void UIMGGameplayAbility_Traversal::WriteTraversalEvent(
+void UIMGGameplayAbility_ObstacleTraversal::WriteTraversalEvent(
     const TCHAR* Event, const FString& Detail, bool bWarning) const
 {
 	bool bObserve = false;
@@ -68,7 +68,7 @@ void UIMGGameplayAbility_Traversal::WriteTraversalEvent(
 	if (bObserve)
 	{
 		IMGTraversalDebug::Event(Avatar, Event, Detail, bWarning, IMGTraversalDebug::EStage::Lifecycle,
-			CurrentSpecHandle.ToString(), CurrentActivationInfo.GetActivationPredictionKey().Current);
+		    CurrentSpecHandle.ToString(), CurrentActivationInfo.GetActivationPredictionKey().Current);
 	}
 #endif
 	if (!(bWarning ? UE_LOG_ACTIVE(LogIMGTraversal, Warning) : UE_LOG_ACTIVE(LogIMGTraversal, Verbose)))
@@ -98,33 +98,62 @@ void UIMGGameplayAbility_Traversal::WriteTraversalEvent(
 	}
 }
 
-bool UIMGGameplayAbility_Traversal::CanActivateAbility(const FGameplayAbilitySpecHandle Handle,
+bool UIMGGameplayAbility_ObstacleTraversal::ConsumePreflightCache(const AIMGCharacter& Character,
+    EIMGTraversalRequestSource Source, const FVector& SearchDirection, const FVector& Intent,
+    FIMGTraversalCandidate& OutCandidate) const
+{
+	const FPreflightCache& Cache = PreflightCache;
+	if (Cache.Frame != GFrameCounter || Cache.Avatar.Get() != &Character || Cache.Source != Source ||
+	    !Cache.Direction.Equals(SearchDirection) || !Cache.Intent.Equals(Intent) ||
+	    !Cache.Location.Equals(Character.GetActorLocation()) || !Cache.Rotation.Equals(Character.GetActorQuat()))
+	{
+		PreflightCache.Reset();
+		return false;
+	}
+	OutCandidate = MoveTemp(PreflightCache.Candidate);
+	PreflightCache.Reset();
+	return true;
+}
+
+bool UIMGGameplayAbility_ObstacleTraversal::CanActivateAbility(const FGameplayAbilitySpecHandle Handle,
     const FGameplayAbilityActorInfo* ActorInfo, const FGameplayTagContainer* SourceTags,
     const FGameplayTagContainer* TargetTags, FGameplayTagContainer* OptionalRelevantTags) const
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(
-		ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr, IMGTraversalDebug::EPhase::Preflight);
+	    ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr, IMGTraversalDebug::EPhase::Preflight);
 #endif
 	if (bProcessingTraversalRequest || !ActorInfo || !ActorInfo->AvatarActor.IsValid())
 	{
 		return false;
 	}
-	const AIMGCharacter* Character = Cast<AIMGCharacter>(ActorInfo->AvatarActor.Get());
-	if (!Character) { return false; }
+	AIMGCharacter* Character = Cast<AIMGCharacter>(ActorInfo->AvatarActor.Get());
+	if (!Character)
+	{
+		return false;
+	}
+	const UWorld* World = Character->GetWorld();
 	if (ActorInfo->IsLocallyControlled())
 	{
-		const UWorld* World = Character->GetWorld();
-		if (!World || (NetworkRequestAvatar == Character &&
-		    (PendingAuthorityPredictionKey != 0 || World->GetTimeSeconds() < NextLocalRetryTime)))
+		if (!World)
+		{
+			return false;
+		}
+		const double Now = World->GetTimeSeconds();
+		if (Now < NextPreflightScanTime)
+		{
+			return false;
+		}
+		if (NetworkRequestAvatar == Character &&
+		    (PendingAuthorityPredictionKey != 0 || Now < NextLocalRetryTime))
 		{
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 			if (IMGTraversalDebug::IsObserving(Character))
 			{
 				IMGTraversalDebug::Event(Character, TEXT("PreflightGate"),
-					FString::Printf(TEXT("Waiting: World=%d PendingPredKey=%d RetryAt=%.3f"), World != nullptr,
-						PendingAuthorityPredictionKey, NextLocalRetryTime),
-					false, IMGTraversalDebug::EStage::Validate);
+				    FString::Printf(TEXT("Waiting: PendingPredKey=%d RetryAt=%.3f"),
+				        PendingAuthorityPredictionKey, NextLocalRetryTime),
+				    false, IMGTraversalDebug::EStage::Validate);
 			}
 #endif
 			return false;
@@ -134,21 +163,21 @@ bool UIMGGameplayAbility_Traversal::CanActivateAbility(const FGameplayAbilitySpe
 	{
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 		IMGTraversalDebug::Event(Character, TEXT("PreflightGate"), TEXT("Native GAS admission rejected"), false,
-			IMGTraversalDebug::EStage::Validate);
+		    IMGTraversalDebug::EStage::Validate);
 #endif
 		return false;
 	}
 	const UIMGTraversalComponent* Component = UIMGTraversalComponent::Get(Character);
 	const UIMGHealthComponent* Health = UIMGHealthComponent::FindHealthComponent(Character);
-	const UIMGCharacterMovementComponent* Movement = Character ? Character->GetIMGMovementComponent() : nullptr;
+	const UIMGCharacterMovementComponent* Movement = Character->GetIMGMovementComponent();
 	if (!Component || !Component->IsTraversalReady() || Component->IsTraversalActive() ||
-	    Character->GetStance() != EIMGStance::Stand ||
+	    Character->GetStance() != EIMGStance::Stand || !Movement ||
 	    !(Movement->IsMovingOnGround() || Movement->IsFalling()) || (Health && Health->IsDeadOrDying()))
 	{
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 		IMGTraversalDebug::Event(Character, TEXT("PreflightGate"),
-			TEXT("Traversal/warping/movement unavailable, already active, stance disallowed or dying"), false,
-			IMGTraversalDebug::EStage::Validate);
+		    TEXT("Traversal/warping/movement unavailable, already active, stance disallowed or dying"), false,
+		    IMGTraversalDebug::EStage::Validate);
 #endif
 		return false;
 	}
@@ -156,7 +185,7 @@ bool UIMGGameplayAbility_Traversal::CanActivateAbility(const FGameplayAbilitySpe
 	{
 		// Reject empty attempts before GAS sends its activation RPC; animation selection remains in ActivateAbility.
 		FIMGTraversalCandidate Candidate;
-		EIMGTraversalFailure Failure;
+		EIMGTraversalFailure Failure = EIMGTraversalFailure::None;
 		const bool bAI = ActorInfo->IsNetAuthority() && Character->GetController() && !Character->IsPlayerControlled();
 		const EIMGTraversalRequestSource Source = bAI ? EIMGTraversalRequestSource::AI : RequestSource;
 		const FVector Intent = Component->GetMovementIntent(Source);
@@ -164,23 +193,35 @@ bool UIMGGameplayAbility_Traversal::CanActivateAbility(const FGameplayAbilitySpe
 		if (!Component->Detect(Candidate, Failure, SearchDirection, Source) ||
 		    !Component->CanInitiate(Candidate, Intent))
 		{
+			PreflightCache.Reset();
+			if (World && FMath::IsFinite(PreflightScanInterval) && PreflightScanInterval > 0.f)
+			{
+				NextPreflightScanTime = World->GetTimeSeconds() + PreflightScanInterval;
+			}
 			return false;
 		}
-		PreflightCache = {GFrameCounter, Character, Character->GetActorLocation(), Character->GetActorQuat(),
-		    SearchDirection, Intent, Source, Candidate};
+		PreflightCache.Frame = GFrameCounter;
+		PreflightCache.Avatar = Character;
+		PreflightCache.Location = Character->GetActorLocation();
+		PreflightCache.Rotation = Character->GetActorQuat();
+		PreflightCache.Direction = SearchDirection;
+		PreflightCache.Intent = Intent;
+		PreflightCache.Source = Source;
+		PreflightCache.Candidate = MoveTemp(Candidate);
 	}
 	return true;
 }
 
-void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHandle Handle,
+void UIMGGameplayAbility_ObstacleTraversal::ActivateAbility(const FGameplayAbilitySpecHandle Handle,
     const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo,
     const FGameplayEventData* TriggerEventData)
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(
-		ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr, IMGTraversalDebug::EPhase::Activation);
+	    ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr, IMGTraversalDebug::EPhase::Activation);
 #endif
 	TGuardValue<bool> ProcessingRequest(bProcessingTraversalRequest, true);
+	NextPreflightScanTime = 0.0;
 	ActiveExecutionId = 0;
 	bLocalRequest = false;
 	bTraversalStarted = false;
@@ -202,7 +243,7 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 		}
 	}
 	Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
-	LogTraversalEvent(TEXT("Activate"), [&]() { return TEXT("LocalPredicted traversal activation"); });
+	LogTraversalEvent(TEXT("Activate"), [&]() { return TEXT("LocalPredicted obstacle traversal activation"); });
 	if (!IsActive() || bIsAbilityEnding)
 	{
 		LogTraversalEvent(TEXT("ActivationAborted"), [&]() { return TEXT("Ability ended during base activation"); });
@@ -244,26 +285,26 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 		    FMath::IsFinite(TargetDataTimeout) ? FMath::Max(TargetDataTimeout, 0.1f) : 2.f, false);
 		return;
 	}
+	if (!Character)
+	{
+		CancelPendingTargetData();
+		return;
+	}
 	bLocalRequest = true;
-	EIMGTraversalFailure Failure;
+	EIMGTraversalFailure Failure = EIMGTraversalFailure::None;
 	const EIMGTraversalRequestSource Source = bServerControlledAI ? EIMGTraversalRequestSource::AI : RequestSource;
 	const FVector Intent = Component->GetMovementIntent(Source);
 	const FVector SearchDirection = Source == EIMGTraversalRequestSource::AI ? Intent : FVector::ZeroVector;
 	// CanActivateAbility already ran this exact query this frame; reuse it instead of repeating the sweeps.
-	const FPreflightCache& Cache = PreflightCache;
-	if (Cache.Frame == GFrameCounter && Cache.Avatar.Get() == Character && Cache.Source == Source &&
-	    Cache.Direction.Equals(SearchDirection) && Cache.Intent.Equals(Intent) &&
-	    Cache.Location.Equals(Character->GetActorLocation()) && Cache.Rotation.Equals(Character->GetActorQuat()))
+	if (!ConsumePreflightCache(*Character, Source, SearchDirection, Intent, LocalCandidate))
 	{
-		LocalCandidate = Cache.Candidate;
+		if (!Component->Detect(LocalCandidate, Failure, SearchDirection, Source))
+		{
+			LogTraversalEvent(TEXT("LocalDetectionRejected"), [&]() { return UEnum::GetValueAsString(Failure); });
+			CancelPendingTargetData();
+			return;
+		}
 	}
-	else if (!Component->Detect(LocalCandidate, Failure, SearchDirection, Source))
-	{
-		LogTraversalEvent(TEXT("LocalDetectionRejected"), [&]() { return UEnum::GetValueAsString(Failure); });
-		CancelPendingTargetData();
-		return;
-	}
-	PreflightCache = FPreflightCache();
 	if (!Component->CanInitiate(LocalCandidate, Intent))
 	{
 		LogTraversalEvent(TEXT("LocalInitiationRejected"), [&]() { return FString::Printf(TEXT("Source=%d DistanceXY=%.2f"),
@@ -286,10 +327,11 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 		return;
 	}
 	const FIMGTraversalAnimationSelection Selection = SelectTraversalAnimation(LocalCandidate);
-	if (!IsRequestContextValid() || !IsSelectionValid(Selection, LocalCandidate, Intent, false))
+	if (!IsRequestContextValid() || !IsSelectionValid(*Character, *Component, Selection, LocalCandidate, Intent, false))
 	{
-		LogTraversalEvent(TEXT("LocalSelectionRejected"), [&]() { return FString::Printf(TEXT("Action=%d Montage=%s Start=%.3f Rate=%.3f"),
-		    static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()), Selection.StartTime, Selection.PlayRate); });
+		LogTraversalEvent(TEXT("LocalSelectionRejected"), [&]() { return FString::Printf(
+		    TEXT("Action=%d Montage=%s Start=%.3f Rate=%.3f"), static_cast<int32>(Selection.Action),
+		    *GetNameSafe(Selection.Montage.Get()), Selection.StartTime, Selection.PlayRate); });
 		CancelPendingTargetData();
 		return;
 	}
@@ -316,7 +358,7 @@ void UIMGGameplayAbility_Traversal::ActivateAbility(const FGameplayAbilitySpecHa
 	OnTargetDataReady(Data, FGameplayTag());
 }
 
-void UIMGGameplayAbility_Traversal::SendPendingTargetDataCancellation()
+void UIMGGameplayAbility_ObstacleTraversal::SendPendingTargetDataCancellation()
 {
 	if (!bTargetDataSent && !bTargetDataCancellationSent && CurrentActorInfo &&
 	    CurrentActorInfo->IsLocallyControlled() && !CurrentActorInfo->IsNetAuthority())
@@ -332,7 +374,7 @@ void UIMGGameplayAbility_Traversal::SendPendingTargetDataCancellation()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::CancelPendingTargetData()
+void UIMGGameplayAbility_ObstacleTraversal::CancelPendingTargetData()
 {
 	SendPendingTargetDataCancellation();
 	if (IsActive())
@@ -341,7 +383,7 @@ void UIMGGameplayAbility_Traversal::CancelPendingTargetData()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::OnTargetDataCancelled()
+void UIMGGameplayAbility_ObstacleTraversal::OnTargetDataCancelled()
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(GetAvatarActorFromActorInfo(), IMGTraversalDebug::EPhase::Lifecycle);
@@ -361,7 +403,7 @@ void UIMGGameplayAbility_Traversal::OnTargetDataCancelled()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::OnTargetDataReady(
+void UIMGGameplayAbility_ObstacleTraversal::OnTargetDataReady(
     const FGameplayAbilityTargetDataHandle& Data, FGameplayTag ApplicationTag)
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
@@ -407,8 +449,8 @@ void UIMGGameplayAbility_Traversal::OnTargetDataReady(
 	ASC->ConsumeClientReplicatedTargetData(CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey());
 }
 
-bool UIMGGameplayAbility_Traversal::ResolveTraversalRequest(const FIMGTraversalTargetData& Request, bool bRemoteRequest,
-    FIMGTraversalCandidate& OutCandidate, FIMGTraversalAnimationSelection& OutSelection) const
+bool UIMGGameplayAbility_ObstacleTraversal::ResolveTraversalRequest(const FIMGTraversalTargetData& Request,
+    bool bRemoteRequest, FIMGTraversalCandidate& OutCandidate, FIMGTraversalAnimationSelection& OutSelection) const
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(GetAvatarActorFromActorInfo(), IMGTraversalDebug::EPhase::ServerValidation);
@@ -426,7 +468,7 @@ bool UIMGGameplayAbility_Traversal::ResolveTraversalRequest(const FIMGTraversalT
 	    Request.StartTime, Request.PlayRate, *Request.Direction.ToCompactString(), *Request.MovementIntent.ToCompactString()); });
 	if (bRemoteRequest)
 	{
-		EIMGTraversalFailure Failure;
+		EIMGTraversalFailure Failure = EIMGTraversalFailure::None;
 		if (Request.Source != RequestSource)
 		{
 			LogTraversalEvent(TEXT("ServerRequestRejected"), [&]() { return FString::Printf(TEXT("Source=%d ExpectedSource=%d"),
@@ -457,14 +499,14 @@ bool UIMGGameplayAbility_Traversal::ResolveTraversalRequest(const FIMGTraversalT
 	OutSelection.Montage = Request.Montage;
 	OutSelection.StartTime = Request.StartTime;
 	OutSelection.PlayRate = Request.PlayRate;
-	if (!IsSelectionValid(OutSelection, OutCandidate, Request.MovementIntent, bRemoteRequest))
+	if (!IsSelectionValid(*Character, *Component, OutSelection, OutCandidate, Request.MovementIntent, bRemoteRequest))
 	{
 		return false;
 	}
 	return true;
 }
 
-bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandidate& Candidate,
+bool UIMGGameplayAbility_ObstacleTraversal::StartTraversalExecution(FIMGTraversalCandidate& Candidate,
     const FIMGTraversalAnimationSelection& Selection, const FVector& MovementIntent, bool bRemoteRequest)
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
@@ -472,18 +514,21 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 #endif
 	UIMGTraversalComponent* Component = UIMGTraversalComponent::Get(GetAvatarActorFromActorInfo());
 	AIMGCharacter* Character = GetIMGCharacterFromActorInfo();
-	UAbilitySystemComponent* ASC = CurrentActorInfo->AbilitySystemComponent.Get();
-	if (!Component || ActiveComponent.Get() != Component) { return false; }
+	UAbilitySystemComponent* ASC = CurrentActorInfo ? CurrentActorInfo->AbilitySystemComponent.Get() : nullptr;
+	if (!Component || ActiveComponent.Get() != Component || !Character || !ASC)
+	{
+		return false;
+	}
 	TArray<FIMGTraversalWarpTarget> WarpTargets;
 	float GroundHandoffTime = -1.f;
-	if (!PrepareWarpTargets(Candidate, Selection, WarpTargets, GroundHandoffTime))
+	if (!PrepareWarpTargets(*Character, *Component, Candidate, Selection, WarpTargets, GroundHandoffTime))
 	{
 		return false;
 	}
 	const FTransform PreparedActorTransform = Character->GetActorTransform();
 	const UCapsuleComponent* PreparedCapsule = Character->GetCapsuleComponent();
-	const float PreparedHalfHeight = PreparedCapsule->GetScaledCapsuleHalfHeight();
-	const float PreparedRadius = PreparedCapsule->GetScaledCapsuleRadius();
+	const float PreparedHalfHeight = PreparedCapsule ? PreparedCapsule->GetScaledCapsuleHalfHeight() : 0.f;
+	const float PreparedRadius = PreparedCapsule ? PreparedCapsule->GetScaledCapsuleRadius() : 0.f;
 	const USkeletalMeshComponent* PreparedMesh = Character->GetMesh();
 	const FTransform PreparedMeshTransform = PreparedMesh ? PreparedMesh->GetRelativeTransform() : FTransform::Identity;
 	const USkeletalMesh* PreparedMeshAsset = PreparedMesh ? PreparedMesh->GetSkeletalMeshAsset() : nullptr;
@@ -498,7 +543,7 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	}
 	if (!IsActive() || bIsAbilityEnding || !CurrentActorInfo || CurrentActorInfo->AbilitySystemComponent.Get() != ASC ||
 	    !IsValid(ASC) || ASC->GetAvatarActor() != Character || GetAvatarActorFromActorInfo() != Character ||
-	    !IsValid(Component) || !IsSelectionValid(Selection, Candidate, MovementIntent, bRemoteRequest))
+	    !IsValid(Component) || !IsSelectionValid(*Character, *Component, Selection, Candidate, MovementIntent, bRemoteRequest))
 	{
 		LogTraversalEvent(TEXT("PostCommitRejected"), [&]() { return TEXT("Ability, avatar, component or selection changed during commit"); }, true);
 		return false;
@@ -539,8 +584,8 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	bTraversalStarted = true;
 	RegisterCorrectionFilter();
 	if (!Component->BeginTraversal(Candidate, Selection, WarpTargets, CurrentSpecHandle,
-	        CurrentActivationInfo.GetActivationPredictionKey().Current, ActiveExecutionId, GroundHandoffTime) || !IsTraversalExecutionValid() ||
-	    CurrentActorInfo->AbilitySystemComponent.Get() != ASC)
+	        CurrentActivationInfo.GetActivationPredictionKey().Current, ActiveExecutionId, GroundHandoffTime) ||
+	    !IsTraversalExecutionValid() || CurrentActorInfo->AbilitySystemComponent.Get() != ASC)
 	{
 		LogTraversalEvent(TEXT("TraversalStartAborted"), [&]() { return TEXT("Ability/component invalidated or Flying was not retained"); }, true);
 		return false;
@@ -585,7 +630,7 @@ bool UIMGGameplayAbility_Traversal::StartTraversalExecution(FIMGTraversalCandida
 	return true;
 }
 
-bool UIMGGameplayAbility_Traversal::IsTraversalExecutionValid() const
+bool UIMGGameplayAbility_ObstacleTraversal::IsTraversalExecutionValid() const
 {
 	const UIMGTraversalComponent* Component = ActiveComponent.Get();
 	const AIMGCharacter* Character = GetIMGCharacterFromActorInfo();
@@ -599,17 +644,17 @@ bool UIMGGameplayAbility_Traversal::IsTraversalExecutionValid() const
 	    (!Health || !Health->IsDeadOrDying());
 }
 
-void UIMGGameplayAbility_Traversal::TrackActiveTargets(
+void UIMGGameplayAbility_ObstacleTraversal::TrackActiveTargets(
     const FIMGTraversalCandidate& Candidate, const TArray<FIMGTraversalWarpTarget>& WarpTargets)
 {
 	TrackedObstacles.Reset();
-	auto Track = [this](UPrimitiveComponent* Component)
+	auto Track = [this](UPrimitiveComponent* SurfaceComponent)
 	{
 		if (!TrackedObstacles.ContainsByPredicate(
-		        [Component](const FTrackedObstacle& Entry) { return Entry.Component == Component; }))
+		        [SurfaceComponent](const FTrackedObstacle& Entry) { return Entry.Component == SurfaceComponent; }))
 		{
 			TrackedObstacles.Add(
-			    {Component, IsValid(Component) ? Component->GetComponentTransform() : FTransform::Identity});
+			    {SurfaceComponent, IsValid(SurfaceComponent) ? SurfaceComponent->GetComponentTransform() : FTransform::Identity});
 		}
 	};
 	for (UPrimitiveComponent* ObstacleComponent : Candidate.ObstacleComponents)
@@ -627,73 +672,78 @@ void UIMGGameplayAbility_Traversal::TrackActiveTargets(
 	PreviousTargetCheckTime = GetWorld()->GetTimeSeconds();
 }
 
-void UIMGGameplayAbility_Traversal::RegisterCorrectionFilter()
+void UIMGGameplayAbility_ObstacleTraversal::RegisterCorrectionFilter()
 {
 	ClearCorrectionFilter();
-	if (CurrentActorInfo->IsLocallyControlled() && !CurrentActorInfo->IsNetAuthority())
+	if (CurrentActorInfo && CurrentActorInfo->IsLocallyControlled() && !CurrentActorInfo->IsNetAuthority())
 	{
-		UIMGCharacterMovementComponent* Movement = GetIMGCharacterFromActorInfo()->GetIMGMovementComponent();
-		if (const FNetworkPredictionData_Client_Character* ClientData = Movement->GetPredictionData_Client_Character())
+		if (AIMGCharacter* Character = GetIMGCharacterFromActorInfo())
 		{
-			for (const FSavedMovePtr& Move : ClientData->SavedMoves)
+			if (UIMGCharacterMovementComponent* Movement = Character->GetIMGMovementComponent())
 			{
-				PreTraversalMoveTimeStamps.Add(Move->TimeStamp);
+				if (const FNetworkPredictionData_Client_Character* ClientData = Movement->GetPredictionData_Client_Character())
+				{
+					for (const FSavedMovePtr& Move : ClientData->SavedMoves)
+					{
+						PreTraversalMoveTimeStamps.Add(Move->TimeStamp);
+					}
+				}
+				FilteredMovement = Movement;
+				CorrectionFilterStartTime = GetWorld()->GetTimeSeconds();
+				CorrectionFilterHandle = Movement->ClientCorrectionFilter.AddUObject(this, &ThisClass::FilterClientCorrection);
 			}
 		}
-		FilteredMovement = Movement;
-		CorrectionFilterStartTime = GetWorld()->GetTimeSeconds();
-		CorrectionFilterHandle = Movement->ClientCorrectionFilter.AddUObject(this, &ThisClass::FilterClientCorrection);
 	}
 }
 
-bool UIMGGameplayAbility_Traversal::IsSelectionValid(const FIMGTraversalAnimationSelection& Selection,
+bool UIMGGameplayAbility_ObstacleTraversal::IsSelectionValid(const AIMGCharacter& Character,
+    const UIMGTraversalComponent& Traversal, const FIMGTraversalAnimationSelection& Selection,
     const FIMGTraversalCandidate& Candidate, const FVector& MovementIntent, bool bRemoteRequest) const
 {
-	const UIMGTraversalComponent* Traversal = UIMGTraversalComponent::Get(GetAvatarActorFromActorInfo());
-	const AIMGCharacter* Character = GetIMGCharacterFromActorInfo();
-	const UIMGCharacterMovementComponent* Movement = Character ? Character->GetIMGMovementComponent() : nullptr;
-	const UIMGHealthComponent* Health = UIMGHealthComponent::FindHealthComponent(Character);
+	const UIMGCharacterMovementComponent* Movement = Character.GetIMGMovementComponent();
+	const UIMGHealthComponent* Health = UIMGHealthComponent::FindHealthComponent(&Character);
 	auto Reject = [this, bRemoteRequest, &Selection](const FString& Reason)
 	{
-		LogTraversalEvent(TEXT("SelectionRejected"), [&]() { return FString::Printf(TEXT("Remote=%d Action=%d Montage=%s Start=%.3f Rate=%.3f | %s"),
-		    bRemoteRequest, static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()),
+		LogTraversalEvent(TEXT("SelectionRejected"), [&]() { return FString::Printf(
+		    TEXT("Remote=%d Action=%d Montage=%s Start=%.3f Rate=%.3f | %s"), bRemoteRequest,
+		    static_cast<int32>(Selection.Action), *GetNameSafe(Selection.Montage.Get()),
 		    Selection.StartTime, Selection.PlayRate, *Reason); }, bRemoteRequest);
 		return false;
 	};
-	if (!Traversal || !Traversal->IsTraversalReady() || Traversal->IsTraversalActive() ||
-	    Character->GetStance() != EIMGStance::Stand ||
+	if (!Traversal.IsTraversalReady() || Traversal.IsTraversalActive() ||
+	    Character.GetStance() != EIMGStance::Stand || !Movement ||
 	    !(Movement->IsMovingOnGround() || Movement->IsFalling()) || (Health && Health->IsDeadOrDying()))
 	{
 		return Reject(TEXT("Traversal/warping not ready, traversal already active, stance/movement disallowed or character dying"));
 	}
 	for (const UPrimitiveComponent* Obstacle : Candidate.ObstacleComponents)
 	{
-		if (!CanUseTrackedSurface(Obstacle, Candidate, Traversal->GetDetectorSettings()))
+		if (!CanUseTrackedSurface(Obstacle, Candidate, Traversal.GetDetectorSettings()))
 		{
 			return Reject(FString::Printf(TEXT("Obstacle surface is no longer usable: %s"), *GetNameSafe(Obstacle)));
 		}
 	}
-	const UWorld* World = GetWorld();
+	const UWorld* World = Character.GetWorld();
 	const double CandidateAge = World ? World->GetTimeSeconds() - Candidate.DetectionTime : BIG_NUMBER;
 	const bool bCandidateFresh =
-	    Traversal && World && CandidateAge >= 0.0 && CandidateAge <= Traversal->GetDetectorSettings().MaxCandidateAge;
+	    World && CandidateAge >= 0.0 && CandidateAge <= Traversal.GetDetectorSettings().MaxCandidateAge;
 	const bool bMatchesRemoteWhitelist =
 	    AllowedMontages.ContainsByPredicate([&Selection](const FIMGTraversalAllowedMontage& Allowed)
 	        { return Allowed.Action == Selection.Action && Allowed.Montage == Selection.Montage; });
 	const bool bAllowedRemoteSelection = !bRemoteRequest || AllowedMontages.IsEmpty() || bMatchesRemoteWhitelist;
 	const FIMGTraversalExecutionSettings* Settings =
-	    Traversal ? Traversal->FindExecutionSettings(Selection.Action, Selection.Montage) : nullptr;
+	    Traversal.FindExecutionSettings(Selection.Action, Selection.Montage);
 	if (!Settings)
 	{
 		return Reject(TEXT("No execution settings for the selected action/montage"));
 	}
-	if (!Traversal->CanInitiate(Candidate, MovementIntent, bRemoteRequest))
+	if (!Traversal.CanInitiate(Candidate, MovementIntent, bRemoteRequest))
 	{
 		return Reject(FString::Printf(TEXT("Initiation constraints failed: Source=%d DistanceXY=%.2f Grounded=%d Direction=%s Intent=%s"),
 		    static_cast<int32>(Candidate.RequestSource), Candidate.PlanarDistanceToLedge, Movement->IsMovingOnGround(),
 		    *Candidate.ApproachDirection.ToCompactString(), *MovementIntent.ToCompactString()));
 	}
-	if (!FMath::IsFinite(Traversal->GetTargetValidationInterval()) || Traversal->GetTargetValidationInterval() < 0.01f ||
+	if (!FMath::IsFinite(Traversal.GetTargetValidationInterval()) || Traversal.GetTargetValidationInterval() < 0.01f ||
 	    !FMath::IsFinite(Settings->MinPlayRate) || !FMath::IsFinite(Settings->MaxPlayRate) || Settings->MinPlayRate <= 0.f ||
 	    Settings->MaxPlayRate < Settings->MinPlayRate || !FMath::IsFinite(Settings->MinVerticalClearance) ||
 	    Settings->MinVerticalClearance < 0.f || !FMath::IsFinite(Settings->MinHorizontalClearance) ||
@@ -709,7 +759,7 @@ bool UIMGGameplayAbility_Traversal::IsSelectionValid(const FIMGTraversalAnimatio
 	}
 	if (!bCandidateFresh)
 	{
-		return Reject(FString::Printf(TEXT("Candidate age=%.3f Max=%.3f"), CandidateAge, Traversal->GetDetectorSettings().MaxCandidateAge));
+		return Reject(FString::Printf(TEXT("Candidate age=%.3f Max=%.3f"), CandidateAge, Traversal.GetDetectorSettings().MaxCandidateAge));
 	}
 	if (!Candidate.bHasFrontLedge || !IsValid(Candidate.HitComponent) || !Candidate.Supports(Selection.Action))
 	{
@@ -734,40 +784,43 @@ bool UIMGGameplayAbility_Traversal::IsSelectionValid(const FIMGTraversalAnimatio
 	return true;
 }
 
-bool UIMGGameplayAbility_Traversal::PrepareWarpTargets(FIMGTraversalCandidate& Candidate,
-    const FIMGTraversalAnimationSelection& Selection, TArray<FIMGTraversalWarpTarget>& OutTargets, float& OutGroundHandoffTime) const
+bool UIMGGameplayAbility_ObstacleTraversal::PrepareWarpTargets(AIMGCharacter& Character,
+    const UIMGTraversalComponent& Traversal, FIMGTraversalCandidate& Candidate,
+    const FIMGTraversalAnimationSelection& Selection, TArray<FIMGTraversalWarpTarget>& OutTargets,
+    float& OutGroundHandoffTime) const
 {
 	OutTargets.Reset();
-	AIMGCharacter* Character = GetIMGCharacterFromActorInfo();
-	const UIMGTraversalComponent* Traversal = UIMGTraversalComponent::Get(Character);
+	OutGroundHandoffTime = -1.f;
 	const FIMGTraversalExecutionSettings* Settings =
-	    Traversal ? Traversal->FindExecutionSettings(Selection.Action, Selection.Montage) : nullptr;
-	if (!Character || !Character->GetWorld() || !Character->GetCapsuleComponent() ||
-	    !Character->GetIMGMovementComponent() || !Settings)
+	    Traversal.FindExecutionSettings(Selection.Action, Selection.Montage);
+	if (!Character.GetWorld() || !Character.GetCapsuleComponent() ||
+	    !Character.GetIMGMovementComponent() || !Settings)
 	{
 		LogTraversalEvent(TEXT("WarpTargetsRejected"), [&]() { return TEXT("Missing character, world, capsule or execution settings"); }, true);
 		return false;
 	}
 	TArray<FIMGTraversalWarpWindow> Windows;
-	const UMotionWarpingComponent* Warping = Traversal->GetMotionWarpingComponent();
+	const UMotionWarpingComponent* Warping = Traversal.GetMotionWarpingComponent();
 	IMGTraversalWarpWindows::Collect(Selection.Montage, Warping && Warping->bSearchForWindowsInAnimsWithinMontages, Windows);
-	return IMGTraversalPlacement::PrepareTargets(*Character, *Settings, Traversal->GetDetectorSettings(), Windows,
-		Candidate, Selection, OutTargets, OutGroundHandoffTime,
-		UE_LOG_ACTIVE(LogIMGTraversal, Verbose)
+	return IMGTraversalPlacement::PrepareTargets(Character, *Settings, Traversal.GetDetectorSettings(), Windows,
+	    Candidate, Selection, OutTargets, OutGroundHandoffTime,
+	    UE_LOG_ACTIVE(LogIMGTraversal, Verbose)
 #if IMG_TRAVERSAL_DEBUG_ENABLED
-			|| IMGTraversalDebug::IsObserving(Character)
+	        || IMGTraversalDebug::IsObserving(&Character)
 #endif
-			,
-		[this](
-			const TCHAR* Event, const FString& Detail, bool bWarning) { LogTraversalEvent(Event, [&]() { return Detail; }, bWarning); });
+	        ,
+	    [this](const TCHAR* Event, const FString& Detail, bool bWarning) { LogTraversalEvent(Event, [&]() { return Detail; }, bWarning); });
 }
 
-void UIMGGameplayAbility_Traversal::OnGroundHandoffSucceeded()
+void UIMGGameplayAbility_ObstacleTraversal::OnGroundHandoffSucceeded()
 {
-	if (bMontageCompleted && IsActive() && !bIsAbilityEnding) { K2_EndAbility(); }
+	if (bMontageCompleted && IsActive() && !bIsAbilityEnding)
+	{
+		K2_EndAbility();
+	}
 }
 
-void UIMGGameplayAbility_Traversal::OnGroundExitLeftGround()
+void UIMGGameplayAbility_ObstacleTraversal::OnGroundExitLeftGround()
 {
 	if (IsActive() && !bIsAbilityEnding && CurrentActorInfo)
 	{
@@ -778,7 +831,7 @@ void UIMGGameplayAbility_Traversal::OnGroundExitLeftGround()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::OnGroundHandoffFailed()
+void UIMGGameplayAbility_ObstacleTraversal::OnGroundHandoffFailed()
 {
 	if (IsActive() && !bIsAbilityEnding && CurrentActorInfo)
 	{
@@ -792,7 +845,7 @@ void UIMGGameplayAbility_Traversal::OnGroundHandoffFailed()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::OnTraversalUnavailable()
+void UIMGGameplayAbility_ObstacleTraversal::OnTraversalUnavailable()
 {
 	if (IsActive() && !bIsAbilityEnding && CurrentActorInfo)
 	{
@@ -801,7 +854,7 @@ void UIMGGameplayAbility_Traversal::OnTraversalUnavailable()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::OnTargetDataTimedOut()
+void UIMGGameplayAbility_ObstacleTraversal::OnTargetDataTimedOut()
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(GetAvatarActorFromActorInfo(), IMGTraversalDebug::EPhase::Lifecycle);
@@ -813,7 +866,7 @@ void UIMGGameplayAbility_Traversal::OnTargetDataTimedOut()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::FilterClientCorrection(
+void UIMGGameplayAbility_ObstacleTraversal::FilterClientCorrection(
     const FCharacterMoveResponseDataContainer& Response, bool& bDiscardCorrection)
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
@@ -863,7 +916,7 @@ void UIMGGameplayAbility_Traversal::FilterClientCorrection(
 	}
 }
 
-void UIMGGameplayAbility_Traversal::ClearCorrectionFilter()
+void UIMGGameplayAbility_ObstacleTraversal::ClearCorrectionFilter()
 {
 	if (UIMGCharacterMovementComponent* Movement = FilteredMovement.Get())
 	{
@@ -874,7 +927,7 @@ void UIMGGameplayAbility_Traversal::ClearCorrectionFilter()
 	PreTraversalMoveTimeStamps.Reset();
 }
 
-void UIMGGameplayAbility_Traversal::DelayLocalRetry()
+void UIMGGameplayAbility_ObstacleTraversal::DelayLocalRetry()
 {
 	if (CurrentActorInfo && CurrentActorInfo->IsLocallyControlled())
 	{
@@ -886,7 +939,7 @@ void UIMGGameplayAbility_Traversal::DelayLocalRetry()
 	}
 }
 
-void UIMGGameplayAbility_Traversal::OnNetworkTermination(
+void UIMGGameplayAbility_ObstacleTraversal::OnNetworkTermination(
     FGameplayAbilitySpecHandle Handle, int16 PredictionKey, bool bRejected)
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
@@ -910,7 +963,7 @@ void UIMGGameplayAbility_Traversal::OnNetworkTermination(
 	LogTraversalEvent(TEXT("AuthorityAttemptReleased"), [&]() { return bRejected ? TEXT("Activation rejected") : TEXT("Authority instance ended"); });
 }
 
-void UIMGGameplayAbility_Traversal::ClearNetworkTracking()
+void UIMGGameplayAbility_ObstacleTraversal::ClearNetworkTracking()
 {
 	if (PendingAuthorityPredictionKey != 0)
 	{
@@ -932,26 +985,36 @@ void UIMGGameplayAbility_Traversal::ClearNetworkTracking()
 	NextLocalRetryTime = 0.0;
 }
 
-void UIMGGameplayAbility_Traversal::OnRemoveAbility(const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilitySpec& Spec)
+void UIMGGameplayAbility_ObstacleTraversal::OnRemoveAbility(
+    const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilitySpec& Spec)
 {
-	PreflightCache = FPreflightCache();
-	if (IsActive()) { EndAbility(CurrentSpecHandle, ActorInfo, CurrentActivationInfo, true, true); }
+	PreflightCache.Reset();
+	NextPreflightScanTime = 0.0;
+	if (IsActive())
+	{
+		EndAbility(CurrentSpecHandle, ActorInfo, CurrentActivationInfo, true, true);
+	}
 	ClearNetworkTracking();
 	Super::OnRemoveAbility(ActorInfo, Spec);
 }
 
-void UIMGGameplayAbility_Traversal::OnPawnAvatarSet()
+void UIMGGameplayAbility_ObstacleTraversal::OnPawnAvatarSet()
 {
-	PreflightCache = FPreflightCache();
+	PreflightCache.Reset();
+	NextPreflightScanTime = 0.0;
 	const bool bOwnsPreviousExecution = ActiveComponent.IsValid() && ActiveComponent->OwnsExecution(ActiveExecutionId);
 	const AIMGCharacter* PreviousCharacter = bOwnsPreviousExecution
-	    ? Cast<AIMGCharacter>(ActiveComponent->GetOwner()) : nullptr;
+	    ? Cast<AIMGCharacter>(ActiveComponent->GetOwner())
+	    : nullptr;
 	const TWeakObjectPtr<UAnimMontage> PreviousMontage = bOwnsPreviousExecution
-	    ? ActiveComponent->GetActiveTraversalState().Montage.Get() : nullptr;
+	    ? ActiveComponent->GetActiveTraversalState().Montage.Get()
+	    : nullptr;
 	const TWeakObjectPtr<UAnimInstance> PreviousAnim = PreviousCharacter && PreviousCharacter->GetMesh()
-	    ? PreviousCharacter->GetMesh()->GetAnimInstance() : nullptr;
+	    ? PreviousCharacter->GetMesh()->GetAnimInstance()
+	    : nullptr;
 	const FAnimMontageInstance* PreviousInstance = PreviousAnim.IsValid()
-	    ? PreviousAnim->GetActiveInstanceForMontage(PreviousMontage.Get()) : nullptr;
+	    ? PreviousAnim->GetActiveInstanceForMontage(PreviousMontage.Get())
+	    : nullptr;
 	const int32 PreviousInstanceId = PreviousInstance ? PreviousInstance->GetInstanceID() : INDEX_NONE;
 	if (IsActive() && CurrentActorInfo)
 	{
@@ -970,14 +1033,17 @@ void UIMGGameplayAbility_Traversal::OnPawnAvatarSet()
 	Super::OnPawnAvatarSet();
 }
 
-void UIMGGameplayAbility_Traversal::AbortTraversal(const TCHAR* Reason)
+void UIMGGameplayAbility_ObstacleTraversal::AbortTraversal(const TCHAR* Reason)
 {
-	if (!IsActive() || bIsAbilityEnding || !CurrentActorInfo) { return; }
+	if (!IsActive() || bIsAbilityEnding || !CurrentActorInfo)
+	{
+		return;
+	}
 	LogTraversalEvent(TEXT("TraversalAborted"), [&]() { return Reason; }, true);
 	EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
 }
 
-void UIMGGameplayAbility_Traversal::CheckActiveTarget()
+void UIMGGameplayAbility_ObstacleTraversal::CheckActiveTarget()
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(GetAvatarActorFromActorInfo(), IMGTraversalDebug::EPhase::Execution);
@@ -1056,9 +1122,9 @@ void UIMGGameplayAbility_Traversal::CheckActiveTarget()
 			if (IMGTraversalDebug::IsEnabled())
 			{
 				IMGTraversalDebug::MessageAt(Target->GetComponentLocation() + FVector::UpVector * 18.f,
-					FString::Printf(TEXT("Abort %s: V %.0f/%.0f  W %.0f/%.0f"), *Target->GetName(), Speed,
-						Settings.MaxMovingSpeed, AngularSpeed, Settings.MaxAngularSpeedDegrees),
-					IMGTraversalDebug::EStage::Execution);
+				    FString::Printf(TEXT("Abort %s: V %.0f/%.0f  W %.0f/%.0f"), *Target->GetName(), Speed,
+				        Settings.MaxMovingSpeed, AngularSpeed, Settings.MaxAngularSpeedDegrees),
+				    IMGTraversalDebug::EStage::Execution);
 			}
 #endif
 			EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
@@ -1069,7 +1135,7 @@ void UIMGGameplayAbility_Traversal::CheckActiveTarget()
 	PreviousTargetCheckTime = World->GetTimeSeconds();
 }
 
-void UIMGGameplayAbility_Traversal::OnMontageCompleted()
+void UIMGGameplayAbility_ObstacleTraversal::OnMontageCompleted()
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(GetAvatarActorFromActorInfo(), IMGTraversalDebug::EPhase::Lifecycle);
@@ -1078,22 +1144,25 @@ void UIMGGameplayAbility_Traversal::OnMontageCompleted()
 	if (UIMGTraversalComponent* Component = ActiveComponent.Get())
 	{
 		// Montage callbacks can run while CMC is still extracting this update's last root delta.
-		if (Component->DeferMontageCompletion(ActiveExecutionId)) { return; }
+		if (Component->DeferMontageCompletion(ActiveExecutionId))
+		{
+			return;
+		}
 	}
 	K2_EndAbility();
 }
 
-void UIMGGameplayAbility_Traversal::OnMontageInterrupted()
+void UIMGGameplayAbility_ObstacleTraversal::OnMontageInterrupted()
 {
 	HandleMontageStopped(TEXT("MontageInterrupted"), TEXT("Montage interrupted or gameplay ability cancelled"));
 }
 
-void UIMGGameplayAbility_Traversal::OnMontageCancelled()
+void UIMGGameplayAbility_ObstacleTraversal::OnMontageCancelled()
 {
 	HandleMontageStopped(TEXT("MontageTaskCancelled"), TEXT("Task externally cancelled or montage startup failed"));
 }
 
-void UIMGGameplayAbility_Traversal::HandleMontageStopped(const TCHAR* Event, const TCHAR* Reason)
+void UIMGGameplayAbility_ObstacleTraversal::HandleMontageStopped(const TCHAR* Event, const TCHAR* Reason)
 {
 #if IMG_TRAVERSAL_DEBUG_ENABLED
 	IMGTraversalDebug::FScope DebugScope(GetAvatarActorFromActorInfo(), IMGTraversalDebug::EPhase::Lifecycle);
@@ -1123,7 +1192,7 @@ void UIMGGameplayAbility_Traversal::HandleMontageStopped(const TCHAR* Event, con
 	}
 }
 
-void UIMGGameplayAbility_Traversal::EndAbility(const FGameplayAbilitySpecHandle Handle,
+void UIMGGameplayAbility_ObstacleTraversal::EndAbility(const FGameplayAbilitySpecHandle Handle,
     const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo,
     bool bReplicateEndAbility, bool bWasCancelled)
 {
@@ -1152,6 +1221,7 @@ void UIMGGameplayAbility_Traversal::EndAbility(const FGameplayAbilitySpecHandle 
 	// Cleanup and Blueprint notifications can synchronously request another end.
 	{
 		TGuardValue<bool> EndingGuard(bIsAbilityEnding, true);
+		PreflightCache.Reset();
 		if (UIMGTraversalComponent* Component = ActiveComponent.Get())
 		{
 			Component->OnTraversalUnavailable.Remove(TraversalUnavailableHandle);
@@ -1199,14 +1269,12 @@ void UIMGGameplayAbility_Traversal::EndAbility(const FGameplayAbilitySpecHandle 
 				Component->EndTraversal(ActiveExecutionId);
 			}
 		}
-		bMontageCompleted = false;
-		bLocalRequest = false;
 		ActiveExecutionId = 0;
 		ActiveComponent.Reset();
 		TrackedObstacles.Reset();
-		TrackedTargetsRevision = 0;
 		LocalCandidate = FIMGTraversalCandidate();
-		PreflightCache = FPreflightCache();
+		TrackedTargetsRevision = 0;
+		bMontageCompleted = false;
 		if (bNotifyEndedHook)
 		{
 			OnTraversalEnded(bCompleted);

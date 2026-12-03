@@ -8,6 +8,7 @@
 #include "AnimNotifyState_MotionWarping.h"
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "Character/Ragdoll/IMGRagdollDebug.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
@@ -263,8 +264,9 @@ void UIMGGameplayAbility_Ragdoll::CheckSettling()
 
 	const double Now = GetWorld()->GetTimeSeconds();
 	float StableSeconds = 0.f;
-	if (!UpdateSettlingStability(Now, Linear, Angular, EffectiveMaxLinear, EffectiveMaxAngular, EffectiveRequiredStable, StableSeconds)
-		|| Now < Action.NextSelectionTime)
+	const bool bStable = UpdateSettlingStability(Now, Linear, Angular, EffectiveMaxLinear, EffectiveMaxAngular, EffectiveRequiredStable, StableSeconds);
+	PublishDebugSnapshot(StableSeconds, EffectiveMaxLinear, EffectiveMaxAngular, EffectiveRequiredStable);
+	if (!bStable || Now < Action.NextSelectionTime)
 	{
 		return;
 	}
@@ -624,6 +626,15 @@ void UIMGGameplayAbility_Ragdoll::RollbackPredictedRecovery(const TCHAR* Reason)
 	const uint32 Attempt = Action.PlayingAttempt;
 	UE_LOG(LogIMGAbilitySystem, Verbose, TEXT("[RagdollGA] Prediction rollback Avatar=%s Session=%u Attempt=%u Reason=%s"),
 		*GetPathNameSafe(Action.Avatar.Get()), Session, Attempt, Reason);
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(Action.Avatar.Get()))
+	{
+		IMGRagdollDebug::FScope Scope(Action.Avatar.Get(), IMGRagdollDebug::EPhase::Prediction);
+		IMGRagdollDebug::Event(Action.Avatar.Get(), TEXT("PredictionRollback"),
+			FString::Printf(TEXT("Session=%u Attempt=%u Reason=%s"), Session, Attempt, Reason),
+			true, IMGRagdollDebug::EStage::Recovery, Action.Spec.ToString(), Action.ActivationKey.Current);
+	}
+#endif
 	Action.bPredictedRecovery = false;
 	Action.PredictionDeadline = 0.0;
 	Action.PlayingAttempt = 0;
@@ -728,6 +739,14 @@ void UIMGGameplayAbility_Ragdoll::SetRecoveryWaitReason(FName Reason)
 		*GetPathNameSafe(Action.Avatar.Get()), Action.Avatar.IsValid() ? static_cast<int32>(Action.Avatar->GetLocalRole()) : -1,
 		Action.Session, Action.PlayingAttempt, Action.Body.IsValid() ? static_cast<int32>(Action.Body->GetRagdollPhase()) : -1,
 		*Reason.ToString());
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (!Reason.IsNone() && IMGRagdollDebug::IsObserving(Action.Avatar.Get()))
+	{
+		IMGRagdollDebug::FScope Scope(Action.Avatar.Get(), IMGRagdollDebug::EPhase::Recovery);
+		IMGRagdollDebug::Event(Action.Avatar.Get(), TEXT("RecoveryWait"), Reason.ToString(),
+			false, IMGRagdollDebug::EStage::Recovery, Action.Spec.ToString(), Action.ActivationKey.Current);
+	}
+#endif
 }
 
 void UIMGGameplayAbility_Ragdoll::StartRecoveryMontage()

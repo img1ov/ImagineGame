@@ -7,6 +7,7 @@
 #include "Character/IMGCharacterMovementComponent.h"
 #include "Character/IMGHealthComponent.h"
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "Character/Ragdoll/IMGRagdollDebug.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/PackageMapClient.h"
 #include "Engine/World.h"
@@ -241,6 +242,16 @@ void UIMGGameplayAbility_Ragdoll::ActivateAbility(FGameplayAbilitySpecHandle Han
 			CompletionTimer = World->GetTimerManager().SetTimerForNextTick(this, &ThisClass::CheckRagdoll);
 		}
 	}
+	PublishDebugSnapshot();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(Action.Avatar.Get()))
+	{
+		IMGRagdollDebug::FScope Scope(Action.Avatar.Get(), IMGRagdollDebug::EPhase::Entry);
+		IMGRagdollDebug::Event(Action.Avatar.Get(), TEXT("AbilityActivated"),
+			FString::Printf(TEXT("Session=%u Authority=%d"), Action.Session, ActorInfo->IsNetAuthority() ? 1 : 0),
+			false, IMGRagdollDebug::EStage::Ability, Action.Spec.ToString(), Action.ActivationKey.Current);
+	}
+#endif
 }
 
 void UIMGGameplayAbility_Ragdoll::TickAwaitingAuthorityEnd(double Now)
@@ -377,6 +388,7 @@ void UIMGGameplayAbility_Ragdoll::CheckRagdoll()
 	{
 		CheckSettling();
 	}
+	PublishDebugSnapshot();
 }
 
 void UIMGGameplayAbility_Ragdoll::OnImpact(FGameplayTag Tag, const FGameplayEventData*)
@@ -395,6 +407,15 @@ void UIMGGameplayAbility_Ragdoll::OnImpact(FGameplayTag Tag, const FGameplayEven
 	Action.Body->DelayRecoverySession(
 		Action.Session, Action.Body->GetRagdollServerTime() + MinimumRagdollTime);
 	Action.ImpactRevision = Action.Body->GetRecoveryApproval().ImpactRevision;
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(Action.Avatar.Get()))
+	{
+		IMGRagdollDebug::FScope Scope(Action.Avatar.Get(), IMGRagdollDebug::EPhase::Settling);
+		IMGRagdollDebug::Event(Action.Avatar.Get(), TEXT("Impact"),
+			FString::Printf(TEXT("Session=%u ImpactRevision=%u"), Action.Session, Action.ImpactRevision),
+			false, IMGRagdollDebug::EStage::Ability, Action.Spec.ToString(), Action.ActivationKey.Current);
+	}
+#endif
 }
 
 void UIMGGameplayAbility_Ragdoll::HandleBodySessionEvent(int32 Session)
@@ -457,11 +478,61 @@ void UIMGGameplayAbility_Ragdoll::HandleBodyUnavailable(int32 Session, ERagdollB
 	}
 }
 
+void UIMGGameplayAbility_Ragdoll::PublishDebugSnapshot(
+	float StableSeconds,
+	float EffectiveMaxLinear,
+	float EffectiveMaxAngular,
+	float EffectiveRequiredStable) const
+{
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	const AActor* Avatar = Action.Avatar.Get();
+	if (!IMGRagdollDebug::IsObserving(Avatar))
+	{
+		return;
+	}
+	IMGRagdollDebug::FAbilitySnapshot Snap;
+	static const TCHAR* StageNames[] = {
+		TEXT("Entering"), TEXT("Settling"), TEXT("SelectingRecovery"), TEXT("Recovering"), TEXT("Ending")
+	};
+	const int32 StageIndex = FMath::Clamp(static_cast<int32>(Action.Stage), 0, static_cast<int32>(UE_ARRAY_COUNT(StageNames) - 1));
+	Snap.Stage = StageNames[StageIndex];
+	Snap.AbilitySpec = Action.Spec.ToString();
+	Snap.AbilityClassPath = GetClass()->GetPathName();
+	Snap.RecoveryWaitReason = Action.RecoveryWaitReason.IsNone() ? FString() : Action.RecoveryWaitReason.ToString();
+	Snap.PredictionKey = Action.ActivationKey.Current;
+	Snap.Session = Action.Session;
+	Snap.ImpactRevision = Action.ImpactRevision;
+	Snap.Attempt = Action.PlayingAttempt ? Action.PlayingAttempt : Action.NextAttempt;
+	Snap.StableSeconds = StableSeconds;
+	Snap.RequiredStableTime = EffectiveRequiredStable > 0.f ? EffectiveRequiredStable : RequiredStableTime;
+	Snap.EffectiveMaxLinearSpeed = EffectiveMaxLinear > 0.f ? EffectiveMaxLinear : MaxStableLinearSpeed;
+	Snap.EffectiveMaxAngularSpeed = EffectiveMaxAngular > 0.f ? EffectiveMaxAngular : MaxStableAngularSpeedRadians;
+	Snap.bActive = IsActive();
+	Snap.bPredictedRecovery = Action.bPredictedRecovery;
+	Snap.bAwaitingAuthorityEnd = Action.bAwaitingAuthorityEnd;
+	IMGRagdollDebug::UpdateAbilitySnapshot(Avatar, Snap);
+#else
+	(void)StableSeconds;
+	(void)EffectiveMaxLinear;
+	(void)EffectiveMaxAngular;
+	(void)EffectiveRequiredStable;
+#endif
+}
+
 void UIMGGameplayAbility_Ragdoll::AbortAction(const TCHAR* Reason)
 {
 	UE_LOG(LogIMGAbilitySystem, Verbose, TEXT("[RagdollGA] Abort Avatar=%s Role=%d Session=%u Wait=%s Reason=%s"),
 		*GetPathNameSafe(Action.Avatar.Get()), Action.Avatar.IsValid() ? static_cast<int32>(Action.Avatar->GetLocalRole()) : -1,
 		Action.Session, *Action.RecoveryWaitReason.ToString(), Reason);
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(Action.Avatar.Get()))
+	{
+		IMGRagdollDebug::FScope Scope(Action.Avatar.Get(), IMGRagdollDebug::EPhase::Lifecycle);
+		IMGRagdollDebug::Event(Action.Avatar.Get(), TEXT("AbilityAbort"),
+			FString::Printf(TEXT("Wait=%s Reason=%s"), *Action.RecoveryWaitReason.ToString(), Reason),
+			true, IMGRagdollDebug::EStage::Ability, Action.Spec.ToString(), Action.ActivationKey.Current);
+	}
+#endif
 	if (IsActive() && !bIsAbilityEnding)
 	{
 		EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo,
@@ -659,6 +730,20 @@ void UIMGGameplayAbility_Ragdoll::EndAbility(FGameplayAbilitySpecHandle Handle,
 				Movement->StopRagdollMovement(ERagdollEndReason::Unavailable, Action.Session);
 			}
 		}
+#if IMG_RAGDOLL_DEBUG_ENABLED
+		if (const AActor* Avatar = Action.Avatar.Get())
+		{
+			if (IMGRagdollDebug::IsObserving(Avatar))
+			{
+				IMGRagdollDebug::FScope Scope(Avatar, IMGRagdollDebug::EPhase::Lifecycle);
+				IMGRagdollDebug::Event(Avatar, TEXT("AbilityEnded"),
+					FString::Printf(TEXT("Cancelled=%d Completed=%d Transferred=%d Session=%u"),
+						bWasCancelled ? 1 : 0, Action.bCompleted ? 1 : 0, Action.bTransferred ? 1 : 0, Action.Session),
+					bWasCancelled, IMGRagdollDebug::EStage::Ability, Action.Spec.ToString(), Action.ActivationKey.Current);
+			}
+			IMGRagdollDebug::ClearAbilitySnapshot(Avatar);
+		}
+#endif
 		Action.Reset();
 	}
 	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);

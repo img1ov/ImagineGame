@@ -11,8 +11,8 @@
 | 入口 | 职责 |
 | --- | --- |
 | `IMGTraversalDetector` | 无状态同步几何查询，产生候选和建议动作，不选择动画。 |
-| `IMGGameplayAbility_Traversal` | 检测、CHT/PoseMatch 选片、校验/Commit、播放和退出。请求共用 `OnTargetDataReady → ResolveTraversalRequest → StartTraversalExecution`。 |
-| `IMGTraversalComponent` | 配置、Target、临时碰撞忽略、Flying 接管/释放和复制快照。 |
+| `IMGGameplayAbility_ObstacleTraversal` | 障碍物翻越（Mantle/Hurdle/Vault）执行能力：本地几何/发起预筛与扫描节流、CHT/PoseMatch 选片、校验/Commit、播放和退出。请求共用 `OnTargetDataReady → ResolveTraversalRequest → StartTraversalExecution`。 |
+| `IMGTraversalComponent` | 配置、无状态几何探测、Target、临时碰撞忽略、Flying 接管/释放和复制快照。 |
 | `{Public,Private}/Character/Traversal/Execution/IMGTraversalWarpWindows`、`IMGTraversalPlaybackPath` | 显式配置的窗口收集、有限 Section 路径及播放时间映射。 |
 | `{Public,Private}/Character/Traversal/Execution/IMGTraversalWarpPrediction` | 根运动/原生 Warp 窗口预测及当次计算缓存，不反查 Component 或 GA。 |
 | `{Public,Private}/Character/Traversal/Execution/IMGTraversalPlacement` | 目标准备、支撑落位、可选补偿、显式 Landing 校验与 Mantle 交接边界。 |
@@ -32,7 +32,7 @@
 - `BeginTraversal` 在取得资源前分配本地非零 ExecutionId，GA 用该标识验证、发布和释放自己的执行；它与复制 Sequence、预测键和 TargetRevision 分责，不新增复制字段。结束使用 `EndTraversal(ExpectedExecutionId)`，旧调用不能释放新动作资源。服务端 GAS 保持权威，自主代理继续预测；模拟代理消费权威快照和 GAS Montage，不要求本机运行对应 GA。
 - `IsTraversalAvailable` 表达组件注册/活动及不在释放/失效过程，`IsTraversalReady` 核对 CMC/MotionWarping 执行设施，模拟代理另要求有效 ASC Montage 接合；本地/权威端的 ASC/Avatar 有效性由 GA 当前 ActorInfo 核对，不等待 Component 收到 ASC 初始化广播。MotionWarping 的原生更新依赖注册及 OwnerAdapter，不以组件 IsActive 标记作为准入。GA 从激活开始订阅 `OnTraversalUnavailable`，覆盖等待 TargetData 与已执行阶段；基础接合失效时先关闭入口、报告给 GA，再兜底幂等释放资源。GA 结束精确解除自己的委托。
 - ASC 解绑/换绑、停用、注销、EndPlay 及执行接合失效均在通知 GA 前退休本方 Replay，并结束本方执行；回调后的对象/绑定重新核对。组件或模拟代理 ASC 接合不可用时 OnRep 只保留复制值；重新接合后从当前快照补齐。模拟代理 CMC/移动模式、Target 引用和快照可以乱序，保持原有活动快照及 Tick 重试，由 Montage 前置条件等待所需数据，不把暂未就绪误判为执行失效。同 ASC 重复接合不重置活动执行；首次 ASC 接合不走解绑清理，因为 OnSpawn 能力可在 InitAbilityActorInfo 内先于 PawnExt 初始化广播激活。热插拔不依赖 ABP 回调或手点曲线，不表示运行时卸载 C++ 模块。
-- 选片入口保持 `PreSelectTraversalAnimation → SelectTraversalAnimation → CHT/PoseMatch`。原生读取选中 Action/Montage 的执行规则：匹配 MontageSettings 则整份覆盖，否则用 ActionSettings；不要求为每个 CHT 结果登记 MontageSettings 或 ReplicatedMontages。ReplicatedMontages 保持原有可选语义：空列表按执行窗口/绑定合同识别模拟代理播放，非空才限定列表及 MontageSettings 的归属；它不替代 CHT 选片。
+- 选片入口保持 GA 自身的 `PreSelectTraversalAnimation → SelectTraversalAnimation → CHT/PoseMatch`（保持不同翻越/攀爬/梯子技能各自管理选片，Component 不承担选片）。原生读取选中 Action/Montage 的执行规则：匹配 MontageSettings 则整份覆盖，否则用 ActionSettings；不要求为每个 CHT 结果登记 MontageSettings 或 ReplicatedMontages。ReplicatedMontages 保持原有可选语义：空列表按执行窗口/绑定合同识别模拟代理播放，非空才限定列表及 MontageSettings 的归属；它不替代 CHT 选片。
 - 执行算法只依赖传入合同和原生设施：`IMGTraversalWarpWindows::Collect` 显式接收 MotionWarping 的 `bSearchForWindowsInAnimsWithinMontages`；PlaybackPath/Prediction/Placement 不包含 Component/GA。完整窗口/预测上下文只存在于单次准备调用；Component/Replay 另保存不含窗口或 Modifier 指针的数值 Section 路径，用于跨帧判断交接。外部死亡/Ragdoll 通过 GAS/移动接管合同中断，具体行为不互查组件。
 
 ## 检测、发起与选片
@@ -40,7 +40,7 @@
 - 自动分层搜索使用具名标量：`Search → Automatic` 下的 `AutomaticLowerLayerCount=2`、`AutomaticLowerSearchDistance=250 cm`、`AutomaticUpperSearchDistance=150 cm`。实际层数仍由 MaxHeight、胶囊高度、SearchStartHeightOffset、SearchProbeRadius 和 MaxSearchLayers 计算，低层数量不增加探针；0表示全部用高层距离，不小于实际层数则全部用低层距离。每层最终长度为 `Min(SearchDistance, 所属组距离) * SearchScale`；Manual/AI 仅用统一 SearchDistance 与速度缩放。旧逐层数组已删除，无兼容/自动迁移；旧蓝图覆盖需在新字段重设，例如250/250/200/200/200/200对应2、250、200。入口：`IMGTraversalTypes.h`、`IMGTraversalDetector.cpp::Detect`。
 - 配置按消费职责排列并使用原生详情分组：Detector 的 Search（含 Speed Scaling/Automatic）、Geometry、Facing、Handhold、Depth、Clearance、Edges、Scoring、Slopes、Stairs、Surface Policy、Collision、Validation、Recommendation；推荐速度及 Hurdle/Vault 高度的显示名明确标注 Recommended，不代表硬准入。Initiation 分 Manual and AI、Automatic、Networking，关闭 bEnabled 后禁用子参数；StandingMaxDistance 另依赖允许站立。Execution 分 Warp Targets、Landing、Ground Handoff、Clearance、Playback；Landing 关闭时禁用附属字段，只有 DistanceCurve 模式可编辑曲线/接触锚点参数。长度、速度、角度和时间标注单位；原有字段名与默认值除替换数组外保持不变。
 - ActionSettings、MontageSettings、WarpBindings、RequiredTargets、表面标签及网络列表按动作/资产/目标名表达条目身份，保留可变数组；MontageSettings/AllowedMontages 标题显示 Action + Montage，WarpBindings 显示 TargetName。GA RetryInterval 归 Activation，超时/白名单统一归 Networking；Component 的 ReplicatedMontages 与 GA 的 AllowedMontages 分别控制模拟代理播放归属和远端请求准入，不能因都列出 Montage 就合并。
-- 每次激活只尝试一次，外部决定触发时机，`RequestSource` 与 `ActivationPolicy` 独立。`CanActivate` 作本地几何/发起预筛，激活后依次执行 `PreSelectTraversalAnimation`、`SelectTraversalAnimation`。Chooser 消费入场 MovementMode/Gait/Speed，必须早于 `BeginTraversal` 切 Flying。
+- 每次激活只尝试一次，外部决定触发时机，`RequestSource` 与 `ActivationPolicy` 独立。本地 `CanActivateAbility` 作无副作用的几何/发起预筛（`Detect + CanInitiate`），失败按 `PreflightScanInterval`（默认 `0.05s`，0 关闭）节流并返回 `false`，通过则同帧缓存 `Candidate` 供 `ActivateAbility` 免重复球扫；激活后依次执行 `PreSelectTraversalAnimation`、`SelectTraversalAnimation`。Chooser 消费入场 MovementMode/Gait/Speed，早于 `BeginTraversal` 切 Flying。
 - `SampleHandhold` 采样中心/左右顶部、宽度和楼梯轮廓，`MakeCandidate → ValidateCandidateDirection` 验证方向。方向回退复用本次公共采样，但从原始候选副本重算深度、后沿、净空和坡向；不跨 Detect 调用、帧或网络端缓存，不省略服务端重检。
 - `InitiationSettings.bEnabled=false` 仅跳过发起限制。Manual 默认允许站立、范围150 cm；Automatic 默认允许 Falling，要求有效意图、朝向点积≥0.65、固定范围150 cm，不按速度二次缩距。速度缩放只影响搜索长度；`Candidate.Speed/RunningSpeedThreshold` 仅供建议/选片，不限制原生 Supports。
 - 斜向接近的角度门分两处：Detector 的 `AutomaticMinFacingDot=0.65` 检查探测方向对墙面内向法线及目标方向，`CanInitiate` 的 `AutomaticMovementDirectionDot=0.65` 另检查输入意图对沿点方向；两项默认均允许约±49.46°，给45°（点积约0.707）的斜向接近留余量。Manual 对应两项默认0.3（约±72.54°）。玩家 GA 发起探测使用角色 ActorForward，输入意图单独取 PendingInput/Acceleration；输入映射采用 ControlRotation.Yaw。`RequestSource` 原生默认 Manual，持续按键/WhileInputActive 不自动等于 Automatic。`MaxApproachAngle=42.5°` 是接近路径几何相对世界Z的角度，不是这里的水平入墙夹角。蓝图显式覆盖值不随C++默认值强制重置，现场模式与实际参数须按实例确认。
@@ -110,7 +110,7 @@
 - 自动补偿的模型支持完整、顺序、不重叠、未限速的原生 Skew 窗口，要求单位 Actor/Mesh 世界缩放、直立胶囊；旋转为 Default/Slerp，时间倍率在(0,1]。非 Warp Modifier 也保留范围，以空 Modifier 标记降级，防止漏算 Scale/自定义效果。超出模型范围时 Mantle、Landing=None 的 Hurdle 保留原目标执行；显式 Landing 仍要求可靠预测。重叠窗口当前不自动补偿，不能把此限制当作动画整体准入条件。`URootMotionModifier_SkewWarp::MaxSpeedClampRatio` 是 protected 且无公开 getter，Placement 用 `FindFProperty` 反射读取（0 表示不限速）；反射取不到时该窗按不可预测处理，Mantle/Landing=None 降级保留原目标，显式 Landing 直接拒绝，故引擎升级后需复核该字段名与语义。
 
 - 已验证重叠执行语义：UE `MotionWarpingComponent.cpp::ProcessRootMotionPreConvertToWorld` 按 Modifiers 数组顺序处理全部 Active Modifier，并不禁止窗口重叠；`RootMotionModifier_SkewWarp.cpp::ProcessRootMotion` 的平移/旋转分支会重新计算并写入对应分量，不能把重叠理解为两个独立终点修正相加。IMG `PrepareTargets` 的 `bProjectSequence` 当前对整个剩余可达窗口链判定；任一受检窗口重叠即关闭本次预测，即使冲突在所选接触终点之后。首尾严格相接（前窗 End <= 后窗 Start）允许；同 Target 或仅旋转/平移职责分离的重叠也未获特殊放行。
-- 重叠诊断已接通：`IMGGameplayAbility_Traversal.cpp::PrepareWarpTargets` 调用 Placement 时，Verbose 日志或 `IMGTraversalDebug::IsObserving` 均开启详细诊断；`PlacementPredictionUnavailable`/`PlacementPredictionFallback` 的原因含 `Overlap`、`OverlapWith`、六位小数时间、Target 和轴设置，进入 Rewind Execution Details 与原始导出。当前只描述与前一受检窗口的冲突，不是全部重叠对清单；无观测且未开 Verbose 时，普通可选补偿不构造完整原因。
+- 重叠诊断已接通：`IMGGameplayAbility_ObstacleTraversal.cpp::PrepareWarpTargets` 调用 Placement 时，Verbose 日志或 `IMGTraversalDebug::IsObserving` 均开启详细诊断；`PlacementPredictionUnavailable`/`PlacementPredictionFallback` 的原因含 `Overlap`、`OverlapWith`、六位小数时间、Target 和轴设置，进入 Rewind Execution Details 与原始导出。当前只描述与前一受检窗口的冲突，不是全部重叠对清单；无观测且未开 Verbose 时，普通可选补偿不构造完整原因。
 - 设计建议（尚未实现）：维持普通补偿保留原目标、显式 Landing 预测失败拒绝的边界，以现有诊断辅助手调窗口。若扩展模型，优先研究按所选求值终点裁剪依赖链，及职责独立重叠的严格可预测条件；不可直接忽略重叠、自动截短 Notify 或跳过显式 Landing 校验。重叠资产的实际表现、Modifier 激活顺序与帧步长影响仍需运行确认。
 
 ## 高度补偿与显式落地
@@ -132,9 +132,9 @@
 
 ## 执行与三端网络
 
-- LocalPredicted 顺序：校验 → Commit → 获取 Target/碰撞忽略 → Flying → 启动 Montage → 提交 TargetData/发布快照。本地即时播放，不等待权威落点。服务端重检来源、方向/意图、几何、Action、时间/倍率、Warp 合同和可选 AllowedMontages，不接受客户端几何；请求不携带检测位姿/时间戳，不回溯世界。TargetData 的 Source/Action 分别按 2bit 序列化，扩展枚举须同步核对 `IMGTraversalTargetData.cpp::NetSerialize`。两端数据结构及配置须一致。
+- LocalPredicted 顺序：本地 `CanActivateAbility` 几何/发起预筛（含 `PreflightScanInterval` 节流）→ 激活/选片/校验 → Commit → 获取 Target/碰撞忽略 → Flying → 启动 Montage → 提交 TargetData/发布快照。本地即时播放，不等待权威落点。服务端重检来源、方向/意图、几何、Action、时间/倍率、Warp 合同和可选 AllowedMontages，不接受客户端几何；请求不携带检测位姿/时间戳，不回溯世界。TargetData 的 Source/Action 分别按 2bit 序列化，扩展枚举须同步核对 `IMGTraversalTargetData.cpp::NetSerialize`。两端数据结构及配置须一致。
 - 启动前只发一次取消；Commit 后重入或播放失败共用退出链。激活/请求栈退出前禁止复用同一 GA 实例；处理时保留 TargetData 句柄，防止同步回调消费 GAS 缓存后悬空。远端等待 TargetData 默认2秒，开始后复用计时器，以默认0.05秒检查目标。
-- `WhileInputActive` 在 Spec 不活动时持续尝试。已激活尝试的 RetryInterval 默认0.25秒，**只从本地 EndAbility 计时**；自主代理另等匹配 Avatar/Spec/预测键的权威终止，晚通知只释放门、不重计间隔。等待门/间隔先于 GAS 常规准入和几何扫描判断。ASC.AbilityNetworkTermination 透传可靠 ClientEnd/Cancel/ActivateFailed，含本地已结束实例；远端权威退出须发送终止。
+- `WhileInputActive` 在 Spec 不活动时持续尝试，本地预筛失败按 `PreflightScanInterval`（默认0.05秒）节流。已激活尝试的 RetryInterval 默认0.25秒，**只从本地 EndAbility 计时**；自主代理另等匹配 Avatar/Spec/预测键的权威终止，晚通知只释放门、不重计间隔。等待门/间隔先于 GAS 常规准入和几何扫描判断。ASC.AbilityNetworkTermination 透传可靠 ClientEnd/Cancel/ActivateFailed，含本地已结束实例；远端权威退出须发送终止。
 
 | 角色 | 执行合同 |
 | --- | --- |

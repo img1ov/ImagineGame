@@ -14,11 +14,9 @@ constexpr float MaxPlaneStepDiscrepancy = 40.f;
 constexpr float MaxLeastSquaresResidual = 50.f;
 constexpr float MaxProbeOverheadHeight = 80.f;
 constexpr float AbruptBodyDropThreshold = 0.05f;
+constexpr float StandingReengageSlopeWeight = 0.15f;
+constexpr float StandingSettledHeightTolerance = 0.25f;
 constexpr int32 MaxCeilingBypassAttempts = 3;
-constexpr float GroundDebugNormalLength = 20.f;
-constexpr float GroundDebugPlaneNormalLength = 60.f;
-constexpr float GroundDebugArrowSize = 3.f;
-constexpr float GroundDebugPlaneArrowSize = 8.f;
 
 // GTA5 RootSlopeFixupSolver probe distance tiers: clavicles (1.0), thighs (0.75/0.67), calves (0.5).
 constexpr float ProbeUpTierScale[6] = {1.0f, 1.0f, 0.75f, 0.75f, 0.50f, 0.50f};
@@ -223,10 +221,16 @@ bool FAnimNode_GetUpFullBodyIK::AreGroundingSettingsValid() const
 	    IsNonNegative(PlaneAgreementAngle) && PlaneAgreementAngle <= 45.f &&
 	    IsNonNegative(BodyAttachBlendTime) && IsNonNegative(BodyDetachBlendTime) &&
 	    IsNonNegative(NormalTurnSpeed) &&
+	    IsNonNegative(MaxPelvisLift) && MaxPelvisLift <= 100.f &&
+	    IsNonNegative(MaxPelvisDrop) && MaxPelvisDrop <= 100.f &&
+	    IsNonNegative(PelvisHeightInterpSpeed) &&
+	    IsNonNegative(MinBodyGroundClearance) && MinBodyGroundClearance <= 40.f &&
 	    IsNonNegative(StandingFadeStart) && FMath::IsFinite(StandingFadeEnd) && StandingFadeEnd <= 1.f &&
 	    StandingFadeEnd > StandingFadeStart + UE_KINDA_SMALL_NUMBER &&
 	    IsNonNegative(MaxArmReachRatio) && MaxArmReachRatio > 0.f && MaxArmReachRatio <= 1.f &&
 	    IsNonNegative(MaxLegReachRatio) && MaxLegReachRatio > 0.f && MaxLegReachRatio <= 1.f &&
+	    IsNonNegative(MaxFootCorrectionDistance) && MaxFootCorrectionDistance > 0.f &&
+	    IsNonNegative(KneeGroundClearance) && KneeGroundClearance <= 25.f &&
 	    IsNonNegative(MaxHandSlopeAngle) && MaxHandSlopeAngle <= 60.f &&
 	    GroundProbeBones.Num() == 6 &&
 	    IsNonNegative(AttachBlendTime) && IsNonNegative(DetachBlendTime) && IsNonNegative(TargetInterpSpeed);
@@ -428,6 +432,73 @@ void FAnimNode_GetUpFullBodyIK::CaptureBodySamples(FComponentSpacePoseContext& O
 	}
 }
 
+float FAnimNode_GetUpFullBodyIK::ComputeTargetPelvisHeightOffset(FComponentSpacePoseContext& Input,
+    const FBoneContainer& Bones, const FTransform& ComponentToWorld, const FVector& RootWorld,
+    const FVector& PelvisWorld, const FVector& Up, const FQuat& AppliedRotation, float SlopeWeight) const
+{
+	if (MaxPelvisLift <= 0.f && MaxPelvisDrop <= 0.f)
+	{
+		return 0.f;
+	}
+
+	// Measure plane height and bone clearances against the true fitted terrain normal (Grounding.PlaneNormal)
+	// rather than the slewing SmoothedNormal so normal lag never creates lever-arm downward pelvis press.
+	const FVector TerrainNormal = Grounding.PlaneNormal.GetSafeNormal();
+	if (TerrainNormal.IsNearlyZero())
+	{
+		return 0.f;
+	}
+
+	const double RawPlaneOffset = FVector::DotProduct(Grounding.PlanePoint - RootWorld, TerrainNormal);
+	const double ClampedPlaneOffset = FMath::Clamp(
+	    RawPlaneOffset, -static_cast<double>(MaxPelvisDrop), static_cast<double>(MaxPelvisLift));
+	const double WeightedPlaneOffset = ClampedPlaneOffset * static_cast<double>(SlopeWeight);
+
+	// Preserve each hit probe bone, pelvis, and head above the ground along the true terrain normal,
+	// capped by that bone's authored height above root in the flat-ground animation pose.
+	// This prevents uphill torso/shoulders/pelvis from clipping into the slope during partial slope fade or steep ramps.
+	double MaxPenetration = 0.0;
+	const auto AccumulateClearancePenetration = [&](const FVector& BoneWorld, const FVector& GroundPoint)
+	{
+		const double AuthoredHeight = FMath::Max(0.0, FVector::DotProduct(BoneWorld - RootWorld, Up));
+		const double RequiredClearance = FMath::Min(AuthoredHeight, static_cast<double>(MinBodyGroundClearance));
+		const FVector RotatedBoneWorld = RootWorld
+		    + AppliedRotation.RotateVector(BoneWorld - RootWorld)
+		    + Grounding.SmoothedNormal * WeightedPlaneOffset;
+		const double ClearanceAboveGround = FVector::DotProduct(RotatedBoneWorld - GroundPoint, TerrainNormal);
+		MaxPenetration = FMath::Max(MaxPenetration, RequiredClearance - ClearanceAboveGround);
+	};
+
+	AccumulateClearancePenetration(PelvisWorld, Grounding.PlanePoint);
+	if (HeadBone.IsValidToEvaluate(Bones))
+	{
+		const FCompactPoseBoneIndex HeadIdx = HeadBone.GetCompactPoseIndex(Bones);
+		const FVector HeadWorld = ComponentToWorld.TransformPosition(
+		    Input.Pose.GetComponentSpaceTransform(HeadIdx).GetLocation());
+		if (!HeadWorld.ContainsNaN())
+		{
+			AccumulateClearancePenetration(HeadWorld, Grounding.PlanePoint);
+		}
+	}
+	for (const FBodyProbe& Probe : BodyProbes)
+	{
+		if (!Probe.bHit || !Probe.Bone.IsValidToEvaluate(Bones))
+		{
+			continue;
+		}
+		const FCompactPoseBoneIndex ProbeIdx = Probe.Bone.GetCompactPoseIndex(Bones);
+		const FVector BoneWorld = ComponentToWorld.TransformPosition(
+		    Input.Pose.GetComponentSpaceTransform(ProbeIdx).GetLocation());
+		if (!BoneWorld.ContainsNaN())
+		{
+			AccumulateClearancePenetration(BoneWorld, Probe.Point);
+		}
+	}
+
+	return FMath::Clamp(
+	    static_cast<float>(WeightedPlaneOffset + MaxPenetration), -MaxPelvisDrop, MaxPelvisLift);
+}
+
 bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Input, FComponentSpacePoseContext& Working,
     FQuat& OutAppliedRotation, FBoneTransform& OutPelvisTransform)
 {
@@ -478,9 +549,24 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 
 	const FVector RootWorld = ComponentToWorld.TransformPosition(Input.Pose.GetComponentSpaceTransform(FCompactPoseBoneIndex(0)).GetLocation());
 	const bool bAlphaRelevant = FAnimWeight::IsRelevant(BodyAlphaState.EffectiveAlpha);
+
+	// Once standing recovery completes, keep body probing dormant until the character lies down again.
+	if (bAlphaRelevant && Grounding.bStandingComplete)
+	{
+		const bool bReengage = bUsingSlopeCurve
+		    ? FAnimWeight::IsRelevant(SlopeWeight)
+		    : (RawAutoSlopeWeight > StandingReengageSlopeWeight);
+		if (!bReengage)
+		{
+			return false;
+		}
+		Grounding.ResetAttach();
+	}
+
 	const bool bWantsAlignment = bAlphaRelevant && Grounding.bHasPlane;
 
 	FQuat AppliedRotation = FQuat::Identity;
+	FVector AppliedOffsetWorld = FVector::ZeroVector;
 
 	if (bWantsAlignment)
 	{
@@ -532,6 +618,19 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 		    Grounding.SmoothedNormal, Up, Forward, Right, MaxSlopePitchAngle, MaxSlopeRollAngle);
 		AppliedRotation = FQuat::Slerp(FQuat::Identity, FullSlopeRotation, SlopeWeight * EffectiveBodyWeight);
 
+		const float TargetHeightOffset = ComputeTargetPelvisHeightOffset(
+		    Input, Bones, ComponentToWorld, RootWorld, PelvisWorld, Up, AppliedRotation, SlopeWeight);
+		if (bFirstAttach || PelvisHeightInterpSpeed <= 0.f)
+		{
+			Grounding.SmoothedHeightOffset = TargetHeightOffset;
+		}
+		else
+		{
+			const float HeightFollowAlpha = 1.f - FMath::Exp(-PelvisHeightInterpSpeed * DeltaTime);
+			Grounding.SmoothedHeightOffset = FMath::Lerp(Grounding.SmoothedHeightOffset, TargetHeightOffset, HeightFollowAlpha);
+		}
+		AppliedOffsetWorld = Grounding.SmoothedNormal * (Grounding.SmoothedHeightOffset * EffectiveBodyWeight);
+
 		if (Grounding.bDetaching)
 		{
 			// Cross-blend smoothly from any outgoing detach pose on mid-detach plane re-acquisition.
@@ -540,7 +639,9 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 			    ? 1.f - FMath::SmoothStep(0.f, 1.f, Grounding.DetachElapsedTime / BodyDetachBlendTime)
 			    : 0.f;
 			const FQuat OutgoingRot = FQuat::Slerp(FQuat::Identity, Grounding.DetachRotation, DetachWeight);
+			const FVector OutgoingOffset = Grounding.DetachOffsetWorld * DetachWeight;
 			AppliedRotation = FQuat::Slerp(OutgoingRot, AppliedRotation, AttachWeight).GetNormalized();
+			AppliedOffsetWorld = FMath::Lerp(OutgoingOffset, AppliedOffsetWorld, AttachWeight);
 			if (AttachWeight >= 1.f)
 			{
 				Grounding.ResetDetach();
@@ -548,18 +649,37 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 		}
 
 		Grounding.LastAppliedRotation = AppliedRotation;
+		Grounding.LastAppliedOffsetWorld = AppliedOffsetWorld;
 		Grounding.LastAppliedBlendWeight = EffectiveBodyWeight * SlopeWeight;
+
+		const bool bPoseUpright = bUsingSlopeCurve
+		    ? !FAnimWeight::IsRelevant(SlopeWeight)
+		    : (!FAnimWeight::IsRelevant(SlopeWeight) && RawAutoSlopeWeight <= UE_KINDA_SMALL_NUMBER);
+		if (bPoseUpright && !Grounding.bDetaching &&
+		    FMath::Abs(Grounding.SmoothedHeightOffset) <= StandingSettledHeightTolerance &&
+		    AppliedOffsetWorld.IsNearlyZero(StandingSettledHeightTolerance) &&
+		    AppliedRotation.Equals(FQuat::Identity, UE_KINDA_SMALL_NUMBER))
+		{
+			Grounding.bStandingComplete = true;
+			Grounding.SmoothedHeightOffset = 0.f;
+			Grounding.LastAppliedRotation = FQuat::Identity;
+			Grounding.LastAppliedOffsetWorld = FVector::ZeroVector;
+			Grounding.LastAppliedBlendWeight = 0.f;
+			return false;
+		}
 	}
 	else
 	{
 		Grounding.SlopeWeight = 0.f;
 		if (Grounding.bWasAligned)
 		{
+			const bool bHasResidualOffset = !Grounding.LastAppliedOffsetWorld.IsNearlyZero(UE_KINDA_SMALL_NUMBER);
 			const bool bShouldSmoothDetach = BodyDetachBlendTime > 0.f &&
-			    (bAlphaRelevant || Grounding.LastAppliedBlendWeight >= AbruptBodyDropThreshold);
+			    (bAlphaRelevant || Grounding.LastAppliedBlendWeight >= AbruptBodyDropThreshold || bHasResidualOffset);
 			if (bShouldSmoothDetach)
 			{
 				Grounding.DetachRotation = Grounding.LastAppliedRotation;
+				Grounding.DetachOffsetWorld = Grounding.LastAppliedOffsetWorld;
 				Grounding.DetachElapsedTime = 0.f;
 				Grounding.bDetaching = true;
 			}
@@ -573,6 +693,7 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 		if (!Grounding.bDetaching)
 		{
 			Grounding.LastAppliedBlendWeight = 0.f;
+			Grounding.LastAppliedOffsetWorld = FVector::ZeroVector;
 			return false;
 		}
 
@@ -584,13 +705,16 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 		{
 			Grounding.ResetDetach();
 			Grounding.LastAppliedBlendWeight = 0.f;
+			Grounding.LastAppliedOffsetWorld = FVector::ZeroVector;
 			return false;
 		}
 
 		AppliedRotation = FQuat::Slerp(FQuat::Identity, Grounding.DetachRotation, DetachWeight).GetNormalized();
+		AppliedOffsetWorld = Grounding.DetachOffsetWorld * DetachWeight;
 	}
 
-	if (AppliedRotation.Equals(FQuat::Identity, UE_KINDA_SMALL_NUMBER))
+	if (AppliedRotation.Equals(FQuat::Identity, UE_KINDA_SMALL_NUMBER) &&
+	    AppliedOffsetWorld.IsNearlyZero(UE_KINDA_SMALL_NUMBER))
 	{
 		return false;
 	}
@@ -599,7 +723,9 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 	const FQuat WorldToCompRot = ComponentToWorld.GetRotation().Inverse();
 	const FQuat CompSpaceRotDelta = (WorldToCompRot * AppliedRotation * ComponentToWorld.GetRotation()).GetNormalized();
 
-	const FVector AlignedPelvisWorld = RootWorld + AppliedRotation.RotateVector(PelvisWorld - RootWorld);
+	const FVector AlignedPelvisWorld = RootWorld
+	    + AppliedRotation.RotateVector(PelvisWorld - RootWorld)
+	    + AppliedOffsetWorld;
 	FTransform AdaptedPelvisCS = RawPelvisCS;
 	AdaptedPelvisCS.SetLocation(ComponentToWorld.InverseTransformPosition(AlignedPelvisWorld));
 	AdaptedPelvisCS.SetRotation((CompSpaceRotDelta * RawPelvisCS.GetRotation()).GetNormalized());
@@ -609,7 +735,7 @@ bool FAnimNode_GetUpFullBodyIK::AlignBodyToSlope(FComponentSpacePoseContext& Inp
 	}
 
 	OutPelvisTransform = FBoneTransform(PelvisIdx, AdaptedPelvisCS);
-	// Propagate rigid pelvis slope rotation to all descendants in Working so limb IK reads aligned shoulder/hip transforms.
+	// Propagate rigid pelvis slope rotation and height offset to all descendants in Working so limb IK reads aligned shoulder/hip transforms.
 	Working.Pose.SafeSetCSBoneTransforms(MakeArrayView(&OutPelvisTransform, 1));
 	return true;
 }
@@ -650,35 +776,4 @@ void FAnimNode_GetUpFullBodyIK::BuildOutput(bool bHasBodyTransform, const FBoneT
 	{
 		OutBoneTransforms.Sort(FCompareBoneTransformIndex());
 	}
-}
-
-void FAnimNode_GetUpFullBodyIK::DrawGroundDebug(FComponentSpacePoseContext& Output) const
-{
-#if ENABLE_ANIM_DRAW_DEBUG
-	FAnimInstanceProxy& Proxy = *Output.AnimInstanceProxy;
-	for (const FBodyProbe& Probe : BodyProbes)
-	{
-		if (DebugDrawLevel >= 2 && Probe.bProbed)
-		{
-			Proxy.AnimDrawDebugLine(Probe.Start, Probe.End, Probe.bHit ? FColor::Yellow : FColor::Red);
-		}
-		if (DebugDrawLevel >= 2 && Probe.bHit)
-		{
-			Proxy.AnimDrawDebugSphere(Probe.Point, BodyTraceRadius, 12, FColor::Yellow);
-			Proxy.AnimDrawDebugDirectionalArrow(Probe.Point, Probe.Point + Probe.Normal * GroundDebugNormalLength,
-			    GroundDebugArrowSize, FColor::Yellow);
-		}
-	}
-	if (Grounding.bHasPlane || Grounding.bDetaching)
-	{
-		Proxy.AnimDrawDebugDirectionalArrow(Grounding.PlanePoint,
-		    Grounding.PlanePoint + Grounding.SmoothedNormal * GroundDebugPlaneNormalLength,
-		    GroundDebugPlaneArrowSize, Grounding.bDetaching ? FColor::Orange : FColor::Blue);
-		Proxy.AnimDrawDebugInWorldMessage(
-		    FString::Printf(TEXT("GetUp Body %.0f%% Slope %.0f%%%s"),
-		        BodyAlphaState.EffectiveAlpha * 100.f, Grounding.SlopeWeight * 100.f,
-		        Grounding.bDetaching ? TEXT(" [Detaching]") : TEXT("")),
-		    Grounding.PlanePoint, FColor::Yellow, 1.f);
-	}
-#endif
 }

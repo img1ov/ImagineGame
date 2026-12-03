@@ -1,5 +1,6 @@
 
 #include "ImagineEditor.h"
+#include "Character/Ragdoll/IMGRagdollRewindDebugger.h"
 #include "Character/Traversal/IMGTraversalRewindDebugger.h"
 #include "Character/Traversal/IMGTraversalSettingsCustomization.h"
 
@@ -211,6 +212,7 @@ class FImagineEditorModule : public FDefaultGameModuleImpl
 		FImagineEditorStyle::Initialize();
 		IMGTraversalRewind::Startup();
 		IMGTraversalSettingsEditor::Startup();
+		IMGRagdollRewind::Startup();
 
 		if (!IsRunningGame())
 		{
@@ -249,6 +251,7 @@ class FImagineEditorModule : public FDefaultGameModuleImpl
 
 	virtual void ShutdownModule() override
 	{
+		IMGRagdollRewind::Shutdown();
 		IMGTraversalRewind::Shutdown();
 		IMGTraversalSettingsEditor::Shutdown();
 		// Unregister the Context Effects Library asset type actions.

@@ -1,4 +1,5 @@
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "Character/Ragdoll/IMGRagdollDebug.h"
 
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
 #include "Animation/AnimInstance.h"
@@ -172,6 +173,16 @@ bool UIMGRagdollComponent::PublishApprovedRecovery(
 	RecoveryApproval.bApproved = true;
 	RecoveryApproval.PlaybackServerTime = GetRagdollServerTime();
 	GetOwner()->ForceNetUpdate();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(GetOwner()))
+	{
+		IMGRagdollDebug::FScope Scope(GetOwner(), IMGRagdollDebug::EPhase::Recovery);
+		IMGRagdollDebug::Event(GetOwner(), TEXT("RecoveryApproved"),
+			FString::Printf(TEXT("Session=%u Attempt=%u Montage=%s Skip=%d"),
+				Session, Attempt, *GetNameSafe(Selection.Montage.Get()), RecoveryApproval.bSkipMontage ? 1 : 0),
+			false, IMGRagdollDebug::EStage::Recovery);
+	}
+#endif
 	return true;
 }
 
@@ -187,6 +198,15 @@ bool UIMGRagdollComponent::PublishRecoveryMontageInstance(uint16 Session, uint32
 	RecoveryApproval.bHasMontageInstance = true;
 	RecoveryApproval.PlaybackServerTime = GetRagdollServerTime();
 	GetOwner()->ForceNetUpdate();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (IMGRagdollDebug::IsObserving(GetOwner()))
+	{
+		IMGRagdollDebug::FScope Scope(GetOwner(), IMGRagdollDebug::EPhase::Recovery);
+		IMGRagdollDebug::Event(GetOwner(), TEXT("RecoveryMontageInstance"),
+			FString::Printf(TEXT("Session=%u Attempt=%u Instance=%u"), Session, Attempt, PlayInstanceId),
+			false, IMGRagdollDebug::EStage::Recovery);
+	}
+#endif
 	return true;
 }
 

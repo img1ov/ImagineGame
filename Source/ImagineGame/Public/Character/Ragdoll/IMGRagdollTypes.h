@@ -225,13 +225,13 @@ struct IMAGINEGAME_API FRagdollSettings
 	float MaxRecoverySpeed = 200.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recovery", meta = (ClampMin = "0", ForceUnits = "cm"))
-	float RecoverySearchRadius = 100.0f;
+	float RecoverySearchRadius = 160.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recovery", meta = (ClampMin = "1", ClampMax = "4"))
-	int32 RecoverySearchRings = 2;
+	int32 RecoverySearchRings = 3;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recovery", meta = (ClampMin = "4", ClampMax = "16"))
-	int32 RecoverySearchSamples = 8;
+	int32 RecoverySearchSamples = 12;
 
 	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
 	bool IsValid() const;

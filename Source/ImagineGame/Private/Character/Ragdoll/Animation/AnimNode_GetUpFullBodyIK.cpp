@@ -1,4 +1,5 @@
 #include "Character/Ragdoll/Animation/AnimNode_GetUpFullBodyIK.h"
+#include "Character/Ragdoll/IMGRagdollDebug.h"
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
@@ -9,7 +10,6 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "HAL/IConsoleManager.h"
 #include "TwoBoneIK.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimNode_GetUpFullBodyIK)
@@ -21,9 +21,10 @@ constexpr double ContactMissGracePeriod = 0.10;
 constexpr double UnrestrictedHeightUpdateDuration = 0.10;
 constexpr double MaxContactHeightSpeed = 60.0;
 constexpr float AbruptAlphaDropThreshold = 0.05f;
-constexpr float DebugPointRadius = 2.0f;
-constexpr float DebugNormalLength = 12.0f;
-constexpr int32 DebugSphereSegments = 12;
+constexpr double MaxKneePoleBiasDeg = 20.0;
+constexpr double MinKneeUpwardDotForBias = 0.15;
+constexpr float FootAlignMinUprightDot = 0.35f;
+constexpr float FootAlignFullUprightDot = 0.75f;
 
 bool IsAlphaModifierValid(const FInputScaleBiasClamp& Modifier)
 {
@@ -76,6 +77,7 @@ FAnimNode_GetUpFullBodyIK::FAnimNode_GetUpFullBodyIK()
 	LeftHand.BoneName = TEXT("hand_l");
 	RightHand.BoneName = TEXT("hand_r");
 	PelvisBone.BoneName = TEXT("pelvis");
+	HeadBone.BoneName = TEXT("head");
 	LeftFoot.BoneName = TEXT("foot_l");
 	RightFoot.BoneName = TEXT("foot_r");
 
@@ -96,6 +98,7 @@ bool FAnimNode_GetUpFullBodyIK::FContactSettings::IsValid() const
 	    FMath::IsFinite(TraceDown) && TraceDown > 0.f &&
 	    FMath::IsFinite(Radius) && Radius >= 0.f &&
 	    FMath::IsFinite(MaxCorrection) && MaxCorrection > 0.f &&
+	    FMath::IsFinite(MaxFootCorrection) && MaxFootCorrection > 0.f &&
 	    FMath::IsFinite(BreakDistance) && BreakDistance >= MaxCorrection &&
 	    FMath::IsFinite(MinNormalDot) && MinNormalDot >= 0.f && MinNormalDot <= 1.f &&
 	    !Direction.ContainsNaN() && Direction.IsNormalized() &&
@@ -105,7 +108,8 @@ bool FAnimNode_GetUpFullBodyIK::FContactSettings::IsValid() const
 bool FAnimNode_GetUpFullBodyIK::FContactSettings::operator==(const FContactSettings& Other) const
 {
 	return TraceUp == Other.TraceUp && TraceDown == Other.TraceDown && Radius == Other.Radius &&
-	    MaxCorrection == Other.MaxCorrection && BreakDistance == Other.BreakDistance &&
+	    MaxCorrection == Other.MaxCorrection && MaxFootCorrection == Other.MaxFootCorrection &&
+	    BreakDistance == Other.BreakDistance &&
 	    MinNormalDot == Other.MinNormalDot && Direction == Other.Direction &&
 	    Channel == Other.Channel && bComplex == Other.bComplex;
 }
@@ -117,7 +121,7 @@ FAnimNode_GetUpFullBodyIK::FContactSettings FAnimNode_GetUpFullBodyIK::MakeConta
 	    : ContactBreakDistance;
 	return {
 	    TraceUpDistance, TraceDownDistance, VerticalTraceRadius, MaxHandCorrectionDistance,
-	    ClampedBreakDistance, MinSupportNormalDot, TraceDirection.GetSafeNormal(),
+	    MaxFootCorrectionDistance, ClampedBreakDistance, MinSupportNormalDot, TraceDirection.GetSafeNormal(),
 	    TraceChannel.GetValue(), bTraceComplex
 	};
 }
@@ -145,15 +149,16 @@ void FAnimNode_GetUpFullBodyIK::Reset()
 	SourceMeshAsset.Reset();
 	CachedContactSettings = FContactSettings();
 	LastPreUpdateTime = -1.0;
-	DebugDrawLevel = 0;
+	LastPreUpdateAnimationCounter = AnimationUpdateCounter;
+	bDebugObserving = false;
 }
 
 void FAnimNode_GetUpFullBodyIK::Initialize_AnyThread(const FAnimationInitializeContext& Context)
 {
 	FAnimNode_SkeletalControlBase::Initialize_AnyThread(Context);
+	AnimationUpdateCounter = 0;
 	Reset();
 	UpdateCounter.Reset();
-	AnimationUpdateCounter = 0;
 	UpdateDeltaTime = 0.f;
 }
 
@@ -192,6 +197,7 @@ void FAnimNode_GetUpFullBodyIK::InitializeBoneReferences(const FBoneContainer& R
 	InitializeAndValidateBoneRef(LeftHand, RequiredBones);
 	InitializeAndValidateBoneRef(RightHand, RequiredBones);
 	InitializeAndValidateBoneRef(PelvisBone, RequiredBones);
+	InitializeAndValidateBoneRef(HeadBone, RequiredBones);
 	InitializeAndValidateBoneRef(LeftFoot, RequiredBones);
 	InitializeAndValidateBoneRef(RightFoot, RequiredBones);
 
@@ -287,11 +293,18 @@ void FAnimNode_GetUpFullBodyIK::PreUpdate(const UAnimInstance* InAnimInstance)
 	}
 	LastPreUpdateTime = Now;
 
-	// Base skeletal control skips UpdateInternal/Evaluate when its overall ActualAlpha is zero.
-	if (!FMath::IsFinite(ActualAlpha) || !FAnimWeight::IsRelevant(ActualAlpha))
+	// PreUpdate runs on all nodes with HasPreUpdate() even in dormant AnimGraph branches;
+	// gate on AnimationUpdateCounter advancing so inactive branches and zero-alpha nodes stop probing and debug draw.
+	const bool bWasUpdated = AnimationUpdateCounter != LastPreUpdateAnimationCounter;
+	LastPreUpdateAnimationCounter = AnimationUpdateCounter;
+	if (!bWasUpdated || !FMath::IsFinite(ActualAlpha) || !FAnimWeight::IsRelevant(ActualAlpha))
 	{
 		const FVector SafeUp = -CurrentSettings.Direction;
 		Grounding.Reset(SafeUp);
+		for (FBodyProbe& Probe : BodyProbes)
+		{
+			Probe.ResetRuntime();
+		}
 		LeftHandState.ResetContact();
 		RightHandState.ResetContact();
 		LeftFootState.ResetContact();
@@ -307,13 +320,15 @@ void FAnimNode_GetUpFullBodyIK::PreUpdate(const UAnimInstance* InAnimInstance)
 		return;
 	}
 
-#if ENABLE_ANIM_DRAW_DEBUG
-	const IConsoleVariable* DebugVariable = IConsoleManager::Get().FindConsoleVariable(TEXT("IMG.Ragdoll.DebugDraw"));
-	DebugDrawLevel = DebugVariable ? DebugVariable->GetInt() : 0;
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	bDebugObserving = IMGRagdollDebug::IsObserving(Mesh->GetOwner());
+#else
+	bDebugObserving = false;
 #endif
 
-	const bool bShouldProbeBody = FAnimWeight::IsRelevant(BodyAlphaState.EffectiveAlpha) ||
+	const bool bBodyAlphaActive = FAnimWeight::IsRelevant(BodyAlphaState.EffectiveAlpha) ||
 	    (BodyAlphaInputType == EAnimAlphaInputType::Float && FMath::IsFinite(BodyAlpha) && FAnimWeight::IsRelevant(BodyAlpha));
+	const bool bShouldProbeBody = bBodyAlphaActive && !Grounding.bStandingComplete;
 	const bool bShouldProbeLimbs = FAnimWeight::IsRelevant(FootAlphaState.EffectiveAlpha) ||
 	    FAnimWeight::IsRelevant(LeftHandState.EffectiveAlpha) ||
 	    FAnimWeight::IsRelevant(RightHandState.EffectiveAlpha) ||
@@ -358,6 +373,11 @@ void FAnimNode_GetUpFullBodyIK::PreUpdate(const UAnimInstance* InAnimInstance)
 	UpdateLimbContact(RightHandState, *Mesh, RightHand, RightPalmSocket, QueryParams, Now, false);
 	UpdateLimbContact(LeftFootState, *Mesh, LeftFoot, LeftSoleSocket, QueryParams, Now, true);
 	UpdateLimbContact(RightFootState, *Mesh, RightFoot, RightSoleSocket, QueryParams, Now, true);
+
+	if (bDebugObserving && (bShouldProbeBody || bShouldProbeLimbs))
+	{
+		SubmitDebug(Mesh->GetOwner());
+	}
 }
 
 void FAnimNode_GetUpFullBodyIK::UpdateLimbContact(FLimbState& Limb, const USkeletalMeshComponent& Mesh,
@@ -412,17 +432,19 @@ void FAnimNode_GetUpFullBodyIK::UpdateLimbContact(FLimbState& Limb, const USkele
 
 	const FVector SampleWorld = Limb.PreIKContactWorld.GetValue();
 	Limb.PreIKContactWorld.Reset();
-	if (!UpdateContact(Limb, *Mesh.GetWorld(), Params, SampleWorld, Now))
+	if (!UpdateContact(Limb, *Mesh.GetWorld(), Params, SampleWorld, Now, bFoot))
 	{
 		Limb.ResetPositionSmoothing();
 	}
 }
 
 bool FAnimNode_GetUpFullBodyIK::UpdateContact(FLimbState& Limb, const UWorld& World,
-    const FCollisionQueryParams& Params, const FVector& ContactWorld, double Now)
+    const FCollisionQueryParams& Params, const FVector& ContactWorld, double Now, bool bFoot)
 {
 	FLimbContact& Contact = Limb.Contact;
 	const FContactSettings& Settings = CachedContactSettings;
+	const float MaxCorrection = bFoot ? Settings.MaxFootCorrection : Settings.MaxCorrection;
+	const float BreakDistance = FMath::Max(Settings.BreakDistance, MaxCorrection);
 	if (ContactWorld.ContainsNaN())
 	{
 		Contact.Reset();
@@ -449,7 +471,7 @@ bool FAnimNode_GetUpFullBodyIK::UpdateContact(FLimbState& Limb, const UWorld& Wo
 
 	// Unlike single-ledge traversal, a get-up/roll animation can release one contact and replant later.
 	// Breaking releases the old tracked contact cleanly without permanently disabling future re-acquisition.
-	if (bHasPrevious && FVector::DistSquared(PreviousTarget, ContactWorld) > FMath::Square(Settings.BreakDistance))
+	if (bHasPrevious && FVector::DistSquared(PreviousTarget, ContactWorld) > FMath::Square(BreakDistance))
 	{
 		Contact.Reset();
 		Limb.ResetPositionSmoothing();
@@ -460,7 +482,7 @@ bool FAnimNode_GetUpFullBodyIK::UpdateContact(FLimbState& Limb, const UWorld& Wo
 	const FVector Start = ContactWorld - Settings.Direction * Settings.TraceUp;
 	const FVector End = ContactWorld + Settings.Direction * Settings.TraceDown;
 	Limb.ProbeDebug.bHasProbe = true;
-	if (DebugDrawLevel > 0)
+	if (bDebugObserving)
 	{
 		Limb.ProbeDebug.Start = Start;
 		Limb.ProbeDebug.End = End;
@@ -473,7 +495,7 @@ bool FAnimNode_GetUpFullBodyIK::UpdateContact(FLimbState& Limb, const UWorld& Wo
 	    : World.LineTraceSingleByChannel(Hit, Start, End, Settings.Channel, Params);
 	const UPrimitiveComponent* HitSurface = Hit.GetComponent();
 	Limb.ProbeDebug.bBlockingHit = bHit;
-	if (DebugDrawLevel > 0 && bHit)
+	if (bDebugObserving && bHit)
 	{
 		Limb.ProbeDebug.HitPoint = Hit.ImpactPoint;
 		Limb.ProbeDebug.HitNormal = Hit.ImpactNormal;
@@ -482,7 +504,7 @@ bool FAnimNode_GetUpFullBodyIK::UpdateContact(FLimbState& Limb, const UWorld& Wo
 	if (bHit && Hit.IsValidBlockingHit() && !Hit.bStartPenetrating && IsUsableSurface(HitSurface) &&
 	    !Hit.ImpactPoint.ContainsNaN() && !Hit.ImpactNormal.ContainsNaN() &&
 	    FVector::DotProduct(Hit.ImpactNormal, -Settings.Direction) >= Settings.MinNormalDot &&
-	    FVector::DistSquared(Hit.ImpactPoint, ContactWorld) < FMath::Square(Settings.MaxCorrection))
+	    FVector::DistSquared(Hit.ImpactPoint, ContactWorld) < FMath::Square(MaxCorrection))
 	{
 		const FTransform& SurfaceToWorld = HitSurface->GetComponentTransform();
 		const bool bSameSurface = bHasPrevious && PreviousSurface == HitSurface;
@@ -497,7 +519,7 @@ bool FAnimNode_GetUpFullBodyIK::UpdateContact(FLimbState& Limb, const UWorld& Wo
 		const FVector PointLocal = SurfaceToWorld.InverseTransformPosition(Candidate);
 		const FVector NormalLocal = SurfaceToWorld.InverseTransformVectorNoScale(Hit.ImpactNormal).GetSafeNormal();
 		if (!PointLocal.ContainsNaN() && !NormalLocal.IsNearlyZero() &&
-		    FVector::DistSquared(Candidate, ContactWorld) < FMath::Square(Settings.MaxCorrection))
+		    FVector::DistSquared(Candidate, ContactWorld) < FMath::Square(MaxCorrection))
 		{
 			if (!bSameSurface)
 			{
@@ -517,7 +539,7 @@ bool FAnimNode_GetUpFullBodyIK::UpdateContact(FLimbState& Limb, const UWorld& Wo
 
 	// Only bridge an actual miss; an unsuitable blocking surface invalidates the prior contact immediately.
 	if (!bHit && bHasPrevious && Now - Contact.LastValidHitTime <= ContactMissGracePeriod &&
-	    FVector::DistSquared(PreviousTarget, ContactWorld) < FMath::Square(Settings.MaxCorrection))
+	    FVector::DistSquared(PreviousTarget, ContactWorld) < FMath::Square(MaxCorrection))
 	{
 		const FTransform& SurfaceToWorld = PreviousSurface->GetComponentTransform();
 		const FVector WorldNormal = SurfaceToWorld.TransformVectorNoScale(Contact.NormalLocal).GetSafeNormal();
@@ -684,8 +706,9 @@ bool FAnimNode_GetUpFullBodyIK::SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoo
 	const FVector EndPos = End.GetLocation();
 	const double UpperLength = FVector::Distance(RootPos, JointPos);
 	const double LowerLength = FVector::Distance(JointPos, EndPos);
+	const float MaxCorrection = bIsFoot ? MaxFootCorrectionDistance : MaxHandCorrectionDistance;
 	if (!Limb.ContactTargetWorld.IsSet() || !Limb.ContactSurfaceToWorld.IsValid() ||
-	    FVector::DistSquared(Sample, Limb.ContactTargetWorld.GetValue()) >= FMath::Square(MaxHandCorrectionDistance))
+	    FVector::DistSquared(Sample, Limb.ContactTargetWorld.GetValue()) >= FMath::Square(MaxCorrection))
 	{
 		return false;
 	}
@@ -694,7 +717,7 @@ bool FAnimNode_GetUpFullBodyIK::SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoo
 	float AttachWeight = 1.f;
 	const FVector SmoothedWorld = InterpolateContactTarget(Limb, Sample, SmoothedNormalWorld, AttachWeight);
 	if (SmoothedWorld.ContainsNaN() ||
-	    FVector::DistSquared(Sample, SmoothedWorld) >= FMath::Square(MaxHandCorrectionDistance))
+	    FVector::DistSquared(Sample, SmoothedWorld) >= FMath::Square(MaxCorrection))
 	{
 		return false;
 	}
@@ -741,10 +764,60 @@ bool FAnimNode_GetUpFullBodyIK::SolveLimbTwoBoneIK(FLimbState& Limb, bool bIsFoo
 		}
 	}
 
+	const FTransform PreIKUpper = Upper;
+	const FTransform PreIKMid = Mid;
+	const FTransform PreIKEnd = End;
 	const FVector Pole = RootPos + BendDirection * (UpperLength + LowerLength);
 	const float ReachRatio = bIsFoot ? MaxLegReachRatio : MaxArmReachRatio;
 	const FVector Goal = RootPos + TargetOffset.GetClampedToMaxSize((UpperLength + LowerLength) * ReachRatio);
 	AnimationCore::SolveTwoBoneIK(Upper, Mid, End, Pole, Goal, UpperLength, LowerLength, false, 1.0, 1.0);
+
+	// Prevent kneeling leg IK from driving the knee joint (Mid) below the local slope surface.
+	if (bIsFoot && KneeGroundClearance > 0.f && !SmoothedNormalWorld.IsNearlyZero())
+	{
+		const FVector KneeWorld = ComponentToWorld.TransformPosition(Mid.GetLocation());
+		const double KneeClearance = FVector::DotProduct(KneeWorld - SmoothedWorld, SmoothedNormalWorld);
+		if (KneeClearance < static_cast<double>(KneeGroundClearance))
+		{
+			const FVector SlopeNormalCS = ComponentToWorld.InverseTransformVectorNoScale(SmoothedNormalWorld).GetSafeNormal();
+			const FVector UpBendDir = FVector::VectorPlaneProject(SlopeNormalCS, GoalDirection).GetSafeNormal();
+			const double KneeRadius = FVector::VectorPlaneProject(Mid.GetLocation() - RootPos, GoalDirection).Size();
+			const double NormalProj = FVector::DotProduct(UpBendDir, SlopeNormalCS);
+			if (!UpBendDir.IsNearlyZero() && KneeRadius > UE_SMALL_NUMBER && NormalProj > 0.1)
+			{
+				const double CurrentNormalDot = FMath::Clamp(FVector::DotProduct(BendDirection, UpBendDir), -1.0, 1.0);
+				// Only bias knees that already bend somewhat upward/forward (crouching/standing);
+				// never twist prone legs whose knees naturally bend downward toward the ground.
+				if (CurrentNormalDot > MinKneeUpwardDotForBias)
+				{
+					const double Deficit = static_cast<double>(KneeGroundClearance) - KneeClearance;
+					const double DesiredNormalDot = FMath::Clamp(
+					    CurrentNormalDot + Deficit / (KneeRadius * NormalProj), CurrentNormalDot, 1.0);
+					const double DesiredDeltaRad = FMath::Clamp(
+					    FMath::Acos(CurrentNormalDot) - FMath::Acos(DesiredNormalDot),
+					    0.0, FMath::DegreesToRadians(MaxKneePoleBiasDeg));
+					const FQuat FullPoleRot = FQuat::FindBetweenNormals(BendDirection, UpBendDir);
+					const double FullAngle = FullPoleRot.GetAngle();
+					if (DesiredDeltaRad > UE_DOUBLE_SMALL_NUMBER && FullAngle > UE_DOUBLE_SMALL_NUMBER)
+					{
+						const double BlendRatio = FMath::Min(1.0, DesiredDeltaRad / FullAngle);
+						const FVector AdjustedBend = FQuat::Slerp(FQuat::Identity, FullPoleRot, BlendRatio)
+						                                 .RotateVector(BendDirection)
+						                                 .GetSafeNormal();
+						if (!AdjustedBend.IsNearlyZero())
+						{
+							Upper = PreIKUpper;
+							Mid = PreIKMid;
+							End = PreIKEnd;
+							const FVector AdjustedPole = RootPos + AdjustedBend * (UpperLength + LowerLength);
+							AnimationCore::SolveTwoBoneIK(Upper, Mid, End, AdjustedPole, Goal, UpperLength, LowerLength, false, 1.0, 1.0);
+						}
+					}
+				}
+			}
+		}
+	}
+
 	if (!bIsFoot)
 	{
 		End.SetRotation(TargetEndRotationCS);
@@ -886,6 +959,16 @@ void FAnimNode_GetUpFullBodyIK::UpdateFootOrientationGoal(FLimbState& Limb, cons
 
 	if (Limb.FootNormalWorld.IsSet() && OrientationWeight > UE_KINDA_SMALL_NUMBER)
 	{
+		// Only align foot pitch/roll to the slope when the foot is reasonably upright (planted);
+		// avoid twisting ankles when feet lie sideways or instep-down during prone/supine poses.
+		const float UprightFactor = FMath::SmoothStep(
+		    FootAlignMinUprightDot, FootAlignFullUprightDot,
+		    static_cast<float>(FVector::DotProduct(CurrentNormal, Limb.FootNormalWorld.GetValue())));
+		const float EffectiveOrientationWeight = OrientationWeight * UprightFactor;
+		if (EffectiveOrientationWeight <= UE_KINDA_SMALL_NUMBER)
+		{
+			return;
+		}
 		const FQuat Delta = FQuat::FindBetweenNormals(CurrentNormal, Limb.FootNormalWorld.GetValue());
 		const double Angle = Delta.GetAngle();
 		const double MaxFootTilt = FMath::DegreesToRadians(FMath::Max(MaxSlopePitchAngle, MaxSlopeRollAngle));
@@ -893,7 +976,7 @@ void FAnimNode_GetUpFullBodyIK::UpdateFootOrientationGoal(FLimbState& Limb, cons
 		const FQuat LimitedDelta = FQuat::Slerp(FQuat::Identity, Delta, ClampAlpha);
 		OutGoalRotationCS = (ComponentToWorld.GetRotation().Inverse() * LimitedDelta *
 		    ComponentToWorld.GetRotation() * FootCS.GetRotation()).GetNormalized();
-		OutRotationAlpha = FMath::Clamp(OrientationWeight, 0.f, 1.f);
+		OutRotationAlpha = FMath::Clamp(EffectiveOrientationWeight, 0.f, 1.f);
 	}
 }
 
@@ -908,6 +991,8 @@ void FAnimNode_GetUpFullBodyIK::EvaluateLimbIK(FComponentSpacePoseContext& Worki
 	if (!Limb.ContactOffsetLocal.IsSet() ||
 	    (!FAnimWeight::IsRelevant(LimbAlpha) && !bCanContinueDetach) ||
 	    !FMath::IsFinite(MaxHandCorrectionDistance) || MaxHandCorrectionDistance <= 0.f ||
+	    !FMath::IsFinite(MaxFootCorrectionDistance) || MaxFootCorrectionDistance <= 0.f ||
+	    !FMath::IsFinite(KneeGroundClearance) || KneeGroundClearance < 0.f || KneeGroundClearance > 25.f ||
 	    !FMath::IsFinite(MaxArmReachRatio) || MaxArmReachRatio <= 0.f || MaxArmReachRatio > 1.f ||
 	    !FMath::IsFinite(MaxLegReachRatio) || MaxLegReachRatio <= 0.f || MaxLegReachRatio > 1.f ||
 	    !FMath::IsFinite(MaxHandSlopeAngle) || MaxHandSlopeAngle < 0.f || MaxHandSlopeAngle > 60.f ||
@@ -1084,15 +1169,6 @@ void FAnimNode_GetUpFullBodyIK::EvaluateSkeletalControl_AnyThread(
 	EvaluateLimbIK(Working, RightFootState, RightFoot, true, FootAlphaState.EffectiveAlpha, BodyAlignedUpWorld);
 
 	BuildOutput(bHasBodyTransform, PelvisTransform, OutBoneTransforms);
-
-	if (DebugDrawLevel > 0)
-	{
-		DrawLimbDebug(*Output.AnimInstanceProxy, LeftHandState, TEXT("Hand L"), FColor::Green);
-		DrawLimbDebug(*Output.AnimInstanceProxy, RightHandState, TEXT("Hand R"), FColor::Magenta);
-		DrawLimbDebug(*Output.AnimInstanceProxy, LeftFootState, TEXT("Foot L"), FColor::Cyan);
-		DrawLimbDebug(*Output.AnimInstanceProxy, RightFootState, TEXT("Foot R"), FColor::Emerald);
-		DrawGroundDebug(Output);
-	}
 }
 
 const TCHAR* FAnimNode_GetUpFullBodyIK::DescribeLimbContact(const FLimbState& Limb) const
@@ -1120,43 +1196,59 @@ const TCHAR* FAnimNode_GetUpFullBodyIK::DescribeLimbContact(const FLimbState& Li
 	return TEXT("Sampling");
 }
 
-void FAnimNode_GetUpFullBodyIK::DrawLimbDebug(FAnimInstanceProxy& Proxy, const FLimbState& Limb,
-    const TCHAR* Label, const FColor& SideColor) const
+void FAnimNode_GetUpFullBodyIK::SubmitDebug(const AActor* Owner) const
 {
-#if ENABLE_ANIM_DRAW_DEBUG
-	if (!Limb.PreIKContactWorld.IsSet())
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	if (!IMGRagdollDebug::IsObserving(Owner))
 	{
 		return;
 	}
-	const FVector ContactPos = Limb.PreIKContactWorld.GetValue();
-	const FProbeDebugData& Probe = Limb.ProbeDebug;
-	const FColor ContactColor = Probe.bReused ? FColor::Orange : (Probe.bAccepted ? SideColor : FColor::Red);
 
-	Proxy.AnimDrawDebugSphere(ContactPos, DebugPointRadius, DebugSphereSegments, FColor::Cyan);
-	if (Limb.ContactTargetWorld.IsSet())
+	auto SubmitLimb = [this, Owner](const FLimbState& Limb, const FColor& SideColor)
 	{
-		Proxy.AnimDrawDebugSphere(Limb.ContactTargetWorld.GetValue(), DebugPointRadius, DebugSphereSegments, ContactColor);
-		Proxy.AnimDrawDebugLine(ContactPos, Limb.ContactTargetWorld.GetValue(), ContactColor);
-	}
-	if (DebugDrawLevel >= 2 && Probe.bHasProbe)
+		if (!Limb.PreIKContactWorld.IsSet())
+		{
+			return;
+		}
+		const FVector ContactPos = Limb.PreIKContactWorld.GetValue();
+		const FProbeDebugData& Probe = Limb.ProbeDebug;
+		const FColor ContactColor = Probe.bReused ? FColor::Orange : (Probe.bAccepted ? SideColor : FColor::Red);
+		const FVector* TargetPtr = Limb.ContactTargetWorld.IsSet() ? &Limb.ContactTargetWorld.GetValue() : nullptr;
+		const FVector* StartPtr = Probe.bHasProbe ? &Probe.Start : nullptr;
+		const FVector* EndPtr = Probe.bHasProbe ? &Probe.End : nullptr;
+		const FVector* HitPointPtr = (Probe.bHasProbe && Probe.bBlockingHit) ? &Probe.HitPoint : nullptr;
+		const FVector* HitNormalPtr = (Probe.bHasProbe && Probe.bBlockingHit) ? &Probe.HitNormal : nullptr;
+		IMGRagdollDebug::LimbContact(
+			Owner,
+			ContactPos,
+			TargetPtr,
+			StartPtr,
+			EndPtr,
+			CachedContactSettings.Radius,
+			HitPointPtr,
+			HitNormalPtr,
+			ContactColor,
+			SideColor);
+	};
+
+	SubmitLimb(LeftHandState, FColor::Green);
+	SubmitLimb(RightHandState, FColor::Magenta);
+	SubmitLimb(LeftFootState, FColor::Cyan);
+	SubmitLimb(RightFootState, FColor::Emerald);
+
+	for (const FBodyProbe& Probe : BodyProbes)
 	{
-		Proxy.AnimDrawDebugSphere(ContactPos, CachedContactSettings.MaxCorrection, DebugSphereSegments, FColor::Blue);
-		Proxy.AnimDrawDebugLine(Probe.Start, Probe.End, ContactColor);
-		if (CachedContactSettings.Radius > 0.f)
+		if (Probe.bProbed)
 		{
-			Proxy.AnimDrawDebugSphere(Probe.Start, CachedContactSettings.Radius, DebugSphereSegments, SideColor);
-			Proxy.AnimDrawDebugSphere(Probe.End, CachedContactSettings.Radius, DebugSphereSegments, SideColor);
-		}
-		if (Probe.bBlockingHit && !Probe.HitPoint.ContainsNaN() && !Probe.HitNormal.ContainsNaN())
-		{
-			Proxy.AnimDrawDebugSphere(Probe.HitPoint, DebugPointRadius, DebugSphereSegments, ContactColor);
-			Proxy.AnimDrawDebugDirectionalArrow(Probe.HitPoint, Probe.HitPoint + Probe.HitNormal * DebugNormalLength,
-			    DebugPointRadius, ContactColor);
+			IMGRagdollDebug::GroundingProbe(Owner, Probe.Start, Probe.End, BodyTraceRadius, Probe.bHit, Probe.Point, Probe.Normal);
 		}
 	}
-	Proxy.AnimDrawDebugInWorldMessage(
-	    FString::Printf(TEXT("GetUp %s: %.0f%% %s"), Label, Limb.EffectiveAlpha * 100.f, DescribeLimbContact(Limb)),
-	    ContactPos - CachedContactSettings.Direction * DebugNormalLength, SideColor, 0.8f);
+	if (Grounding.bHasPlane || Grounding.bDetaching)
+	{
+		IMGRagdollDebug::GroundingPlane(Owner, Grounding.PlanePoint, Grounding.SmoothedNormal);
+	}
+#else
+	(void)Owner;
 #endif
 }
 
@@ -1164,10 +1256,11 @@ void FAnimNode_GetUpFullBodyIK::GatherDebugData(FNodeDebugData& DebugData)
 {
 	FString Label = DebugData.GetNodeName(this);
 	AddDebugNodeData(Label);
-	Label += FString::Printf(TEXT(" Slope: %.1f%% Plane: %s%s Body: %.1f%% Feet: %.1f%% Left: %.1f%% %s Right: %.1f%% %s"),
+	Label += FString::Printf(TEXT(" Slope: %.1f%% Height: %.1fcm Plane: %s%s Body: %.1f%% Feet: %.1f%% Left: %.1f%% %s Right: %.1f%% %s"),
 	    Grounding.SlopeWeight * 100.f,
+	    Grounding.SmoothedHeightOffset,
 	    Grounding.bHasPlane ? TEXT("valid") : TEXT("missing"),
-	    Grounding.bDetaching ? TEXT(" (detaching)") : TEXT(""),
+	    Grounding.bDetaching ? TEXT(" (detaching)") : (Grounding.bStandingComplete ? TEXT(" (standing)") : TEXT("")),
 	    BodyAlphaState.EffectiveAlpha * 100.f,
 	    FootAlphaState.EffectiveAlpha * 100.f,
 	    LeftHandState.EffectiveAlpha * 100.f, DescribeLimbContact(LeftHandState),

@@ -1,4 +1,5 @@
 #include "Character/Ragdoll/IMGRagdollComponent.h"
+#include "Character/Ragdoll/IMGRagdollDebug.h"
 #include "Character/Ragdoll/IMGRagdollMeshState.h"
 
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
@@ -198,6 +199,9 @@ void UIMGRagdollComponent::Activate(bool bReset)
 void UIMGRagdollComponent::Deactivate()
 {
 	TearDown();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	IMGRagdollDebug::ReleaseActor(GetOwner());
+#endif
 	Super::Deactivate();
 }
 
@@ -211,18 +215,27 @@ void UIMGRagdollComponent::OnRep_IsActive()
 	else if (!IsActive())
 	{
 		TearDown();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+		IMGRagdollDebug::ReleaseActor(GetOwner());
+#endif
 	}
 }
 
 void UIMGRagdollComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	TearDown();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	IMGRagdollDebug::ReleaseActor(GetOwner());
+#endif
 	Super::EndPlay(EndPlayReason);
 }
 
 void UIMGRagdollComponent::OnUnregister()
 {
 	TearDown();
+#if IMG_RAGDOLL_DEBUG_ENABLED
+	IMGRagdollDebug::ReleaseActor(GetOwner());
+#endif
 	Super::OnUnregister();
 }
 

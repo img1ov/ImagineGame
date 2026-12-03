@@ -178,6 +178,11 @@ private:
 	void SetRecoveryWaitReason(FName Reason);
 	void WaitForAuthorityEnd();
 	void AbortAction(const TCHAR* Reason);
+	void PublishDebugSnapshot(
+		float StableSeconds = 0.f,
+		float EffectiveMaxLinear = 0.f,
+		float EffectiveMaxAngular = 0.f,
+		float EffectiveRequiredStable = 0.f) const;
 	void OnRecoveryTargetData(const FGameplayAbilityTargetDataHandle& Data, FGameplayTag ApplicationTag);
 	void OnRecoveryTargetDataCancelled();
 	void OnImpact(FGameplayTag Tag, const FGameplayEventData* Payload);
