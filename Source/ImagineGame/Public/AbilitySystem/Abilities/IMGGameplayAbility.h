@@ -122,6 +122,7 @@ public:
 
 	EIMGAbilityActivationPolicy GetActivationPolicy() const { return ActivationPolicy; }
 	EIMGAbilityActivationGroup GetActivationGroup() const { return ActivationGroup; }
+	bool ShouldUseServerAbilityRPCBatch() const { return bUseServerAbilityRPCBatch; }
 
 	void TryActivateAbilityOnSpawn(const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilitySpec& Spec) const;
 
@@ -208,6 +209,11 @@ protected:
 	// Map of failure tags to anim montages that should be played with them
 	UPROPERTY(EditDefaultsOnly, Category = "Advanced")
 	TMap<FGameplayTag, TObjectPtr<UAnimMontage>> FailureTagToAnimMontage;
+
+	// If true, input-triggered activations wrap TryActivateAbility in FScopedServerAbilityRPCBatcher.
+	// Only enable for synchronous instant-end abilities (e.g. single-shot weapon fire).
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "IMG|Ability Activation")
+	bool bUseServerAbilityRPCBatch;
 
 	// If true, extra information should be logged when this ability is canceled. This is temporary, used for tracking a bug.
 	UPROPERTY(EditDefaultsOnly, Category = "Advanced")

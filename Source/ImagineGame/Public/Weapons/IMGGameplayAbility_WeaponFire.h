@@ -6,6 +6,7 @@
 
 class UGameplayEffect;
 class UAnimMontage;
+class UIMGInventoryItemInstance;
 
 UCLASS()
 class IMAGINEGAME_API UIMGGameplayAbility_WeaponFire : public UIMGGameplayAbility_RangedWeapon
@@ -23,8 +24,11 @@ protected:
 		const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData) override;
 	virtual void EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
 		const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) override;
+	virtual void OnRemoveAbility(const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilitySpec& Spec) override;
+	virtual void OnPawnAvatarSet() override;
 	virtual void ApplyCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
 		const FGameplayAbilityActivationInfo ActivationInfo) const override;
+
 	bool ValidateTargetData(FGameplayAbilityTargetDataHandle& TargetData, TArray<uint8>& ReplacedHits) const;
 	void HandleTargetData(const FGameplayAbilityTargetDataHandle& TargetData);
 	void OnTargetDataReady(const FGameplayAbilityTargetDataHandle& TargetData, FGameplayTag ApplicationTag);
@@ -38,6 +42,10 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Timing", meta = (ClampMin = "0.01"))
 	float FireIntervalSeconds = 0.1f;
+
+	// Server-side GCRA burst jitter window (seconds); clamped at runtime to [0, FireIntervalSeconds * 0.8].
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Validation", meta = (ClampMin = "0.0"))
+	float ServerFireJitterTolerance = 0.06f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Validation", meta = (ClampMin = "0.0"))
 	float MaxTraceOriginDistance = 350.0f;
@@ -61,11 +69,32 @@ protected:
 	FGameplayTag ImpactCueTag;
 
 private:
-	void FinishShot();
+	struct FLocalAmmoPredictionState
+	{
+		TWeakObjectPtr<const UIMGInventoryItemInstance> ObservedItem;
+		int32 ObservedServerAmmo = INDEX_NONE;
+		TArray<double, TInlineAllocator<8>> PendingDeductionExpireTimes;
 
-	FTimerHandle FireTimerHandle;
+		void Reset();
+		void SyncWithServerAmmo(const UIMGInventoryItemInstance* Item, int32 ServerAmmo, double Now);
+		void RecordShot(const UIMGInventoryItemInstance* Item, int32 ServerAmmo, double Now);
+		int32 ComputeEffectiveAmmo(const UIMGInventoryItemInstance* Item, int32 ServerAmmo, double Now) const;
+	};
+
+	void HandleTargetDataTimeout();
+	void ResetRuntimeTimingState();
+	float GetEffectiveServerJitterTolerance() const;
+
+	// Remote-authority fallback timeout when non-batched target data is delayed or lost.
+	FTimerHandle TargetDataTimeoutHandle;
 	FDelegateHandle TargetDataDelegateHandle;
-	double LastShotTime = -1.0e10;
+
+	// Fire-rate pacing & client-side ammo prediction.
+	double NextLocalFireTime = -1.0e10;
+	double ServerNextAllowedFireTime = -1.0e10;
+	FLocalAmmoPredictionState LocalAmmoPrediction;
+
+	// Activation generation & re-entrancy guards.
 	uint32 ShotGeneration = 0;
 	bool bTargetDataHandled = false;
 };

@@ -480,12 +480,41 @@ void UIMGHeroComponent::CheckDefaultInitialization()
 	};
 
 	ContinueInitStateChain(StateChain);
-	const APawn* Pawn = GetPawn<APawn>();
-	if (GetInitState() == IMGGameplayTags::InitState_GameplayReady && Pawn &&
-		Pawn->IsLocallyControlled() && !Pawn->IsBotControlled() && Pawn->InputComponent &&
-		(!bReadyToBindInputs || BoundInputComponent.Get() != Pawn->InputComponent))
+	APawn* Pawn = GetPawn<APawn>();
+	if (GetInitState() == IMGGameplayTags::InitState_GameplayReady && Pawn)
 	{
-		InitializePlayerInput(Pawn->InputComponent);
+		// Re-bind ASC when a surviving GameplayReady pawn is re-possessed (e.g. exiting a vehicle back to the character).
+		if (AIMGPlayerState* IMGPS = GetPlayerState<AIMGPlayerState>())
+		{
+			bool bCanBindAbilitySystem = (Pawn->GetLocalRole() == ROLE_SimulatedProxy);
+			if (!bCanBindAbilitySystem)
+			{
+				const AController* Controller = GetController<AController>();
+				bCanBindAbilitySystem = (Controller != nullptr)
+					&& (Controller->PlayerState == IMGPS)
+					&& (Controller->PlayerState->GetOwner() == Controller);
+			}
+			if (bCanBindAbilitySystem)
+			{
+				if (UIMGAbilitySystemComponent* TargetASC = IMGPS->GetIMGAbilitySystemComponent())
+				{
+					if (UIMGPawnExtensionComponent* PawnExtComp = UIMGPawnExtensionComponent::FindPawnExtensionComponent(Pawn))
+					{
+						if (PawnExtComp->GetIMGAbilitySystemComponent() != TargetASC || TargetASC->GetAvatarActor() != Pawn)
+						{
+							PawnExtComp->InitializeAbilitySystem(TargetASC, IMGPS);
+						}
+					}
+				}
+			}
+		}
+
+		if (IsRegistered() && !IsBeingDestroyed() && GetPawn<APawn>() == Pawn &&
+			Pawn->IsLocallyControlled() && !Pawn->IsBotControlled() && Pawn->InputComponent &&
+			(!bReadyToBindInputs || BoundInputComponent.Get() != Pawn->InputComponent))
+		{
+			InitializePlayerInput(Pawn->InputComponent);
+		}
 	}
 }
 

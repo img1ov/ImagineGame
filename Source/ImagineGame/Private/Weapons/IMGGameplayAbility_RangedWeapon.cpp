@@ -71,7 +71,7 @@ FVector VRandConeNormalDistribution(const FVector& Dir, const float ConeHalfAngl
 UIMGGameplayAbility_RangedWeapon::UIMGGameplayAbility_RangedWeapon(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	SourceBlockedTags.AddTag(TAG_WeaponFireBlocked);
+	ActivationBlockedTags.AddTag(TAG_WeaponFireBlocked);
 }
 
 UIMGRangedWeaponInstance* UIMGGameplayAbility_RangedWeapon::GetWeaponInstance() const
@@ -126,9 +126,9 @@ void UIMGGameplayAbility_RangedWeapon::AddAdditionalTraceIgnoreActors(FCollision
 {
 	if (AActor* Avatar = GetAvatarActorFromActorInfo())
 	{
-		// Ignore any actors attached to the avatar doing the shooting
+		// Ignore any actors attached to the avatar doing the shooting (recursively to match server validation)
 		TArray<AActor*> AttachedActors;
-		Avatar->GetAttachedActors(/*out*/ AttachedActors);
+		Avatar->GetAttachedActors(/*out*/ AttachedActors, /*bResetArray=*/ true, /*bRecursivelyIncludeAttachedActors=*/ true);
 		TraceParams.AddIgnoredActors(AttachedActors);
 	}
 }

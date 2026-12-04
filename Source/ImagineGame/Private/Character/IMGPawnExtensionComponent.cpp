@@ -7,6 +7,7 @@
 #include "IMGLogChannels.h"
 #include "AbilitySystem/IMGAbilitySystemComponent.h"
 #include "Components/GameFrameworkComponentManager.h"
+#include "GameFramework/PlayerState.h"
 #include "Net/UnrealNetwork.h"
 
 const FName UIMGPawnExtensionComponent::NAME_ActorFeatureName("PawnExtension");
@@ -138,9 +139,11 @@ void UIMGPawnExtensionComponent::InitializeAbilitySystem(UIMGAbilitySystemCompon
 	check(InASC);
 	check(InOwnerActor);
 
-	if (AbilitySystemComponent == InASC)
+	APawn* Pawn = GetPawnChecked<APawn>();
+
+	if (AbilitySystemComponent == InASC && InASC->GetAvatarActor() == Pawn)
 	{
-		// The ability system component hasn't changed.
+		// The ability system component and avatar pairing haven't changed.
 		return;
 	}
 
@@ -150,7 +153,6 @@ void UIMGPawnExtensionComponent::InitializeAbilitySystem(UIMGAbilitySystemCompon
 		UninitializeAbilitySystem();
 	}
 
-	APawn* Pawn = GetPawnChecked<APawn>();
 	AActor* ExistingAvatar = InASC->GetAvatarActor();
 
 	UE_LOG(LogIMG, Verbose, TEXT("Setting up ASC [%s] on pawn [%s] owner [%s], existing [%s] "), *GetNameSafe(InASC), *GetNameSafe(Pawn), *GetNameSafe(InOwnerActor), *GetNameSafe(ExistingAvatar));
@@ -239,6 +241,17 @@ void UIMGPawnExtensionComponent::HandleControllerChanged()
 
 void UIMGPawnExtensionComponent::HandlePlayerStateReplicated()
 {
+	// Unbind external PlayerState-owned ASC if the pawn lost or changed its PlayerState (e.g. simulated proxy unpossess).
+	if (AbilitySystemComponent)
+	{
+		const APawn* Pawn = GetPawn<APawn>();
+		const AActor* ASCOwner = AbilitySystemComponent->GetOwnerActor();
+		if (Pawn && ASCOwner != Pawn && Pawn->GetPlayerState() != ASCOwner)
+		{
+			UninitializeAbilitySystem();
+		}
+	}
+
 	CheckDefaultInitialization();
 }
 

@@ -138,7 +138,23 @@ void UIMGAbilitySystemComponent::ProcessAbilityInput(float DeltaTime, bool bGame
 	{
 		for (const FGameplayAbilitySpecHandle& AbilitySpecHandle : AbilitiesToActive)
 		{
-			TryActivateAbility(AbilitySpecHandle);
+			bool bUseRPCBatch = false;
+			if (const FGameplayAbilitySpec* AbilitySpec = FindAbilitySpecFromHandle(AbilitySpecHandle))
+			{
+				const UIMGGameplayAbility* IMGAbilityCDO = Cast<UIMGGameplayAbility>(AbilitySpec->Ability);
+				bUseRPCBatch = IMGAbilityCDO && IMGAbilityCDO->ShouldUseServerAbilityRPCBatch();
+			}
+
+			if (bUseRPCBatch)
+			{
+				FScopedServerAbilityRPCBatcher ScopedRPCBatcher(this, AbilitySpecHandle);
+				TryActivateAbility(AbilitySpecHandle);
+			}
+			else
+			{
+				TryActivateAbility(AbilitySpecHandle);
+			}
+
 			if (!IsCurrentInput())
 			{
 				return;

@@ -92,6 +92,22 @@ void AIMGPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 	DISABLE_REPLICATED_PROPERTY(APlayerController, TargetViewRotation);
 }
 
+void AIMGPlayerController::SetPawn(APawn* InPawn)
+{
+	APawn* PreviousPawn = GetPawn();
+	if (PreviousPawn != InPawn)
+	{
+		SetIsAutoRunning(false);
+		// Remote clients do not run OnUnPossess; unbind the outgoing pawn's ASC when switching to another pawn or null.
+		if (!HasAuthority() && PreviousPawn != nullptr)
+		{
+			UninitializeAbilitySystemForPawn(PreviousPawn);
+		}
+	}
+
+	Super::SetPawn(InPawn);
+}
+
 void AIMGPlayerController::OnPossess(APawn* InPawn)
 {
 	Super::OnPossess(InPawn);
@@ -114,30 +130,39 @@ void AIMGPlayerController::OnPossess(APawn* InPawn)
 
 void AIMGPlayerController::OnUnPossess()
 {
-	if (const APawn* PawnBeingUnpossessed = GetPawn())
+	UninitializeAbilitySystemForPawn(GetPawn());
+
+	Super::OnUnPossess();
+}
+
+void AIMGPlayerController::UninitializeAbilitySystemForPawn(const APawn* InPawn) const
+{
+	if (!InPawn)
 	{
-		const APlayerState* ThePlayerState = PlayerState.Get();
-		if (IsValid(ThePlayerState))
+		return;
+	}
+
+	const APlayerState* ThePlayerState = PlayerState.Get();
+	if (!IsValid(ThePlayerState))
+	{
+		return;
+	}
+
+	if (UAbilitySystemComponent* ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(ThePlayerState))
+	{
+		if (ASC->GetAvatarActor() == InPawn)
 		{
-			if (UAbilitySystemComponent* ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(ThePlayerState))
+			UIMGPawnExtensionComponent* PawnExtension = UIMGPawnExtensionComponent::FindPawnExtensionComponent(InPawn);
+			if (PawnExtension && PawnExtension->GetIMGAbilitySystemComponent() == ASC)
 			{
-				if (ASC->GetAvatarActor() == PawnBeingUnpossessed)
-				{
-					UIMGPawnExtensionComponent* PawnExtension = UIMGPawnExtensionComponent::FindPawnExtensionComponent(PawnBeingUnpossessed);
-					if (PawnExtension && PawnExtension->GetIMGAbilitySystemComponent() == ASC)
-					{
-						PawnExtension->UninitializeAbilitySystem();
-					}
-					else
-					{
-						ASC->SetAvatarActor(nullptr);
-					}
-				}
+				PawnExtension->UninitializeAbilitySystem();
+			}
+			else
+			{
+				ASC->SetAvatarActor(nullptr);
 			}
 		}
 	}
-
-	Super::OnUnPossess();
 }
 
 void AIMGPlayerController::InitPlayerState()

@@ -90,7 +90,7 @@ void UIMGEquipmentInstance::SpawnEquipmentActors(const TArray<FIMGEquipmentActor
 			{
 				continue;
 			}
-			AActor* NewActor = GetWorld()->SpawnActorDeferred<AActor>(SpawnInfo.ActorToSpawn, FTransform::Identity, OwningPawn);
+			AActor* NewActor = GetWorld()->SpawnActorDeferred<AActor>(SpawnInfo.ActorToSpawn, FTransform::Identity, OwningPawn, OwningPawn);
 			if (!IsValid(NewActor))
 			{
 				UE_LOG(LogIMG, Warning, TEXT("Equipment %s: failed to spawn %s."), *GetPathName(), *GetNameSafe(SpawnInfo.ActorToSpawn));

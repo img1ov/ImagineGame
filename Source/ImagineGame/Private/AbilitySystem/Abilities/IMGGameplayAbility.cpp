@@ -58,6 +58,7 @@ UIMGGameplayAbility::UIMGGameplayAbility(const FObjectInitializer& ObjectInitial
 
 	ActivationPolicy = EIMGAbilityActivationPolicy::OnInputTriggered;
 	ActivationGroup = EIMGAbilityActivationGroup::Independent;
+	bUseServerAbilityRPCBatch = false;
 	bLogCancelation = false;
 }
 

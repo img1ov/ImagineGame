@@ -148,6 +148,7 @@ public:
 	UE_API void K2_ResetGameplayTagCounts(FGameplayTagContainer TagContainer, const int32 NewCount = 0) {ResetGameplayTagCounts(TagContainer, NewCount ); }
 	
 	UE_API void TryActivateAbilitiesOnSpawn();
+	virtual bool ShouldDoServerAbilityRPCBatch() const override { return true; }
 
 protected:
 	UE_API virtual void OnRegister() override;

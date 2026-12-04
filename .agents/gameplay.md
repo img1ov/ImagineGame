@@ -35,6 +35,11 @@
 - 共用 FInputMappingContextAndPriority 声明归现有 `Input/IMGInputConfig.h`，Hero 与 GameFeature 都消费输入配置，Hero 不包含 Action 头；结构体仍在同模块且未改名，反射身份不变。bRegisterWithSettings 只决定设置注册，不控制运行时 AddMappingContext；默认 IMC 激活不要求 PawnData.InputConfig 非空。
 
 - 通用 InputPressed/InputReleased 按活动实例及其 PredictionKey 分发，同一个 Spec/PredictionKey 只调用一次 GAS generic event；回调后再确认实例仍属该激活。InstancedPerExecution 不使用过时的 Spec 激活信息替代实例键。
+- **切换 ControlPawn（含非 `AIMGCharacter` 载具）的引擎与本工程输入/ASC 生命周期（已验证 UE 5.8.4 `Pawn.cpp`/`Controller.cpp`/`PlayerController.cpp` 与本工程源码）**：
+  - `APawn::UnPossessed()` 调 `DestroyPlayerInputComponent()` **仅在 Authority（服务端/Standalone/ListenServer）执行**；远程客户端（`NM_Client`）走 `AController::OnRep_Pawn()` + `ClientRestart`，**不会销毁旧 Pawn 的 `InputComponent`**。旧 `InputComponent` 只是离开 `APlayerController::BuildInputStack`，但仍存活；再次 Possess 回同一存活 Pawn 时，`APawn::PawnClientRestart()` 因 `InputComponent != nullptr` **不会再次调用 `SetupPlayerInputComponent`**。
+  - `UIMGHeroComponent` 在 `ReceiveControllerChangedDelegate` → `HandlePawnControllerChanged` 统一调用 `ReleasePlayerInput()`，两端均主动 `ClearBindingsForObject(this)`、移除 `DefaultInputMappings` IMC 并对未再绑定的 Ability Tag 调 `ASC->AbilityInputTagReleased`。
+  - **三端解绑与重控恢复**：1）`AIMGPlayerController::SetPawn` 在 `PreviousPawn != InPawn` 时先 `SetIsAutoRunning(false)`（同步清理客户端本地 `Status_AutoRunning` LooseTag），并在 `!HasAuthority()` 时经共享 `UninitializeAbilitySystemForPawn` 解绑旧 Pawn 的 `PawnExt`/Avatar（与服务端 `OnUnPossess` 对称）；2）`UIMGPawnExtensionComponent::HandlePlayerStateReplicated` 在外部 PlayerState 持有的 ASC（`OwnerActor != Pawn`）与当前 `Pawn->GetPlayerState()` 失配或变空时主动 `UninitializeAbilitySystem()`（覆盖 SimulatedProxy 上车解绑），`InitializeAbilitySystem` 同时校验 `AbilitySystemComponent == InASC && InASC->GetAvatarActor() == Pawn`；3）`UIMGHeroComponent::CheckDefaultInitialization` 在 `InitState_GameplayReady` 下先恢复配对 `PlayerState` 的 `PawnExt->InitializeAbilitySystem`，再恢复本地 `InitializePlayerInput`，保证存活 `AIMGCharacter` 下车重控后三端 ASC 与输入恢复。
+  - **载具接入仍须注意**：1）`GameFeatureAction_AddInputContextMapping` 挂在 `APlayerController` 而非 `APawn`，切到载具不会自动移除这些 IMC（人形态专属 IMC 应放 `HeroComponent::DefaultInputMappings` 或由载具高优先级 IMC 覆盖）；2）不走 `AIMGCharacter`/`HeroComponent` 的载具 Pawn 须自行在 `NotifyControllerChanged`/`UnPossessed`/`EndPlay` 移除载具 IMC 并清理或显式 `DestroyPlayerInputComponent()`，避免客户端 IMC 泄漏及二次上车不重走 `SetupPlayerInputComponent`。
 
 ## Montage 任务生命周期
 

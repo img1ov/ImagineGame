@@ -75,6 +75,7 @@ public:
 	//~End of AActor interface
 
 	//~AController interface
+	UE_API virtual void SetPawn(APawn* InPawn) override;
 	UE_API virtual void OnPossess(APawn* InPawn) override;
 	UE_API virtual void OnUnPossess() override;
 	UE_API virtual void InitPlayerState() override;
@@ -126,6 +127,7 @@ protected:
 
 private:
 	void BroadcastOnPlayerStateChanged();
+	void UninitializeAbilitySystemForPawn(const APawn* InPawn) const;
 
 protected:
 
